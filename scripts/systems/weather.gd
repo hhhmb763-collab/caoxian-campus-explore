@@ -27,6 +27,7 @@ var _sun: DirectionalLight3D
 var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
 var _target: Node3D
+var _indoor: bool = false ## CR-27 室内关雨雪粒子(集成方按建筑 AABB 判定后注入)
 var _quality: int = 1
 var _rain: GPUParticles3D
 var _snow: GPUParticles3D
@@ -60,7 +61,8 @@ func setup(sun: DirectionalLight3D, env: Environment, sky_mat: ProceduralSkyMate
 	_ground_cover = MeshInstance3D.new()
 	_ground_cover.mesh = quad
 	_ground_cover.material_override = _cover_mat
-	_ground_cover.position.y = 0.32
+	_cover_mat.render_priority = 1 # CR-27 覆盖层绘制序高于路面,避免与路面共面闪烁
+	_ground_cover.position.y = 0.10 # CR-27 原0.32切脚踝;路面顶约0.14~0.17,0.10贴地不切脚
 	_ground_cover.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_ground_cover)
 	_thunder = AudioStreamPlayer.new()
@@ -73,6 +75,10 @@ func setup(sun: DirectionalLight3D, env: Environment, sky_mat: ProceduralSkyMate
 
 func set_target(t: Node3D) -> void:
 	_target = t
+
+## CR-27 室内开关:室内停雨雪发射(已落粒子自然消散),雾/光照照常。
+func set_indoor(indoor: bool) -> void:
+	_indoor = indoor
 
 func set_quality(q: int) -> void:
 	_quality = clampi(q, 0, 2)
@@ -114,7 +120,7 @@ func _process(delta: float) -> void:
 	if _target != null:
 		var p := _target.global_position
 		_rain.global_position = Vector3(p.x, p.y + 28.0, p.z)
-		_snow.global_position = Vector3(p.x, p.y + 24.0, p.z)
+		_snow.global_position = Vector3(p.x, p.y + 14.0, p.z) # CR-27 雪发射降至14m,落距够到地面
 	# 打雷：随机闪电（光照闪烁）+ 延迟雷声
 	if current == "storm":
 		_next_strike -= delta
@@ -142,9 +148,9 @@ func _apply(p: Array) -> void:
 	_sky_mat.ground_horizon_color = (p[6] as Color).lerp(night_hor, time_sky_dark)
 	var density: float = [0.0, 0.55, 1.0][_quality] # 低档关粒子只留雾效，中档减半
 	_rain.amount_ratio = clampf(float(p[7]) / 1.4 * density, 0.0, 1.0)
-	_rain.emitting = _rain.amount_ratio > 0.01
+	_rain.emitting = _rain.amount_ratio > 0.01 and not _indoor # CR-27 室内不下雨
 	_snow.amount_ratio = clampf(float(p[8]) * density, 0.0, 1.0)
-	_snow.emitting = _snow.amount_ratio > 0.01
+	_snow.emitting = _snow.amount_ratio > 0.01 and not _indoor # CR-27 室内不下雪
 	var cover: Color = p[9]
 	cover.a = float(p[10])
 	_cover_mat.albedo_color = cover
@@ -153,7 +159,7 @@ func _apply(p: Array) -> void:
 func _make_particles(is_rain: bool) -> GPUParticles3D:
 	var gp := GPUParticles3D.new()
 	gp.amount = 3640 if is_rain else 1600 # 雨: 2600×1.4 雷雨峰值定额
-	gp.lifetime = 1.1 if is_rain else 6.0
+	gp.lifetime = 1.1 if is_rain else 8.0 # CR-27 雪寿命6->8s,14m高处落到地面不消失
 	gp.local_coords = false
 	gp.emitting = false
 	gp.visibility_aabb = AABB(Vector3(-70, -40, -70), Vector3(140, 80, 140))
@@ -162,9 +168,9 @@ func _make_particles(is_rain: bool) -> GPUParticles3D:
 	pm.emission_box_extents = Vector3(55, 2, 55)
 	pm.direction = Vector3(0.08, -1, 0) if is_rain else Vector3(0.15, -1, 0.05)
 	pm.spread = 2.0 if is_rain else 14.0
-	pm.initial_velocity_min = 22.0 if is_rain else 1.6
-	pm.initial_velocity_max = 28.0 if is_rain else 2.6
-	pm.gravity = Vector3(0, -6, 0) if is_rain else Vector3(0, -0.4, 0)
+	pm.initial_velocity_min = 22.0 if is_rain else 1.8
+	pm.initial_velocity_max = 28.0 if is_rain else 2.8
+	pm.gravity = Vector3(0, -6, 0) if is_rain else Vector3(0, -0.35, 0) # CR-27 落距约2.3*8+0.5*0.35*64≈29m>14m
 	if not is_rain:
 		pm.turbulence_enabled = true
 		pm.turbulence_noise_strength = 1.2

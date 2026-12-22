@@ -56,11 +56,12 @@ var _dialog_label: Label
 var _dialogue: Dictionary = {}
 var _toast: Label
 var _toast_timer: float = 0.0
+# [名称, x, z, 半径];CR-30 校门点移到门楼处(z=138)半径6,距出生点(z=152)14m不再出生自动打卡
 const CHECKIN_POINTS := [
-	["校门", -50.0, 148.0], ["中央广场", -46.0, 58.0], ["主楼", -46.0, 26.0],
-	["400m操场", 86.0, 47.0], ["篮球场", 137.0, -34.0], ["教学楼1", 33.0, 123.0],
-	["实训楼1", -133.0, 119.0], ["食堂", -46.0, -111.0], ["艺体楼", 33.0, -26.0],
-	["党校", -133.0, -26.0],
+	["校门", -50.0, 138.0, 6.0], ["中央广场", -46.0, 58.0, 9.0], ["主楼", -46.0, 26.0, 9.0],
+	["400m操场", 86.0, 47.0, 9.0], ["篮球场", 137.0, -34.0, 9.0], ["教学楼1", 33.0, 123.0, 9.0],
+	["实训楼1", -133.0, 119.0, 9.0], ["食堂", -46.0, -111.0, 9.0], ["艺体楼", 33.0, -26.0, 9.0],
+	["党校", -133.0, -26.0, 9.0],
 ]
 
 func _ready() -> void:
@@ -78,7 +79,7 @@ func _ready() -> void:
 	_setup_ui()
 	_apply_settings()
 	LogCenter.context_provider = func() -> Dictionary:
-		return {"player_pos": str(_player.global_position), "quality_mode": _settings.quality_mode, "weather": _weather.current}
+		return {"player_pos": str(_effective_pos()), "quality_mode": _settings.quality_mode, "weather": _weather.current}
 	print("[M4] campus built: buildings=", Campus.buildings().size(),
 		" areas=", Campus.areas().size(), " npcs=", _npcs.size(),
 		" nodes=", get_tree().get_node_count())
@@ -143,6 +144,36 @@ func _glb_mesh(path: String) -> Array:
 	inst.free()
 	return found
 
+## CR-11 点位剔除:不在建筑(留2.5m)/场地(留1.5m)/道路中央(道路 AABB 内缩1m)内。
+## Campus 侧无 is_point_blocked 接口,此处用 Campus.buildings()/areas() 与
+## Campus.data().roads 自查(数据驱动,改 campus.json 自动跟随)。
+func _point_blocked(x: float, z: float) -> bool:
+	for b in Campus.buildings():
+		if absf(x - float(b["x"])) < float(b["w"]) * 0.5 + 2.5 \
+				and absf(z - float(b["z"])) < float(b["d"]) * 0.5 + 2.5:
+			return true
+	for a in Campus.areas():
+		if absf(x - float(a["x"])) < float(a["w"]) * 0.5 + 1.5 \
+				and absf(z - float(a["z"])) < float(a["d"]) * 0.5 + 1.5:
+			return true
+	for r in Campus.data().get("roads", []):
+		if absf(x - float(r["x"])) < float(r["w"]) * 0.5 - 1.0 \
+				and absf(z - float(r["z"])) < float(r["d"]) * 0.5 - 1.0:
+			return true
+	return false
+
+func _filter_spots(raw: Array[Vector3]) -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	var seen := {}
+	for p in raw:
+		var key := "%d_%d" % [int(round(p.x)), int(round(p.z))]
+		if seen.has(key):
+			continue # 列/行交叉点去重
+		seen[key] = true
+		if not _point_blocked(p.x, p.z):
+			out.append(p)
+	return out
+
 func _setup_trees() -> void:
 	var got := _glb_mesh("res://assets/models/kenney-tree-oak.glb")
 	if got.is_empty():
@@ -160,6 +191,7 @@ func _setup_trees() -> void:
 		spots.append(Vector3(-12, 0, z))
 	for z in range(-30, 121, 20):
 		spots.append(Vector3(78, 0, z))
+	spots = _filter_spots(spots) # CR-11 剔除建筑/球场/跑道/看台/道路中央的树位
 	# Kenney 橡树叶色偏青绿，按航拍校准为灰绿（逐 surface 改材质，保留树干色）
 	var tree_mesh: Mesh = (got[0] as Mesh).duplicate()
 	for si in tree_mesh.get_surface_count():
@@ -234,16 +266,19 @@ func _setup_weather() -> void:
 		_weather.set_weather(_settings.weather)
 
 func _npc_routes() -> Array:
-	# 巡逻路线（广场/主干道/宿舍前/操场边/校门轴线），y=0
+	# CR-34 巡逻路线避让:广场环线内缩避长椅/宣传栏(x=-72/-20列),主干道走人行道
+	# 边缘不走路中央(x=-82/79->-75.5/74),北线走宿舍前 z=-112 避篮球场/路灯行,
+	# 操场走跑道内圈八边形避看台(x=79/88列),东西线 z=-26 避主楼北墙/场馆南墙。
 	return [
-		[Vector3(-70, 0, 100), Vector3(-22, 0, 100), Vector3(-22, 0, 24), Vector3(-70, 0, 24)],
-		[Vector3(-82, 0, 140), Vector3(-82, 0, -100)],
-		[Vector3(79, 0, 140), Vector3(79, 0, -100)],
-		[Vector3(-190, 0, -105), Vector3(190, 0, -105)],
-		[Vector3(88, 0, 125), Vector3(170, 0, 125), Vector3(170, 0, -30), Vector3(88, 0, -30)],
-		[Vector3(-50, 0, 150), Vector3(-46, 0, 30)],
-		[Vector3(-190, 0, -30), Vector3(60, 0, -30)],
-		[Vector3(-11, 0, 120), Vector3(-11, 0, -100)],
+		[Vector3(-64, 0, 94), Vector3(-28, 0, 94), Vector3(-28, 0, 30), Vector3(-64, 0, 30)],
+		[Vector3(-75.5, 0, 140), Vector3(-75.5, 0, -100)],
+		[Vector3(74, 0, 140), Vector3(74, 0, -100)],
+		[Vector3(-190, 0, -112), Vector3(190, 0, -112)],
+		[Vector3(95, 0, 80), Vector3(112, 0, 112), Vector3(146, 0, 112), Vector3(163, 0, 80),
+			Vector3(163, 0, 14), Vector3(146, 0, -18), Vector3(112, 0, -18), Vector3(95, 0, 14)],
+		[Vector3(-42, 0, 150), Vector3(-42, 0, 30)],
+		[Vector3(-190, 0, -26), Vector3(60, 0, -26)],
+		[Vector3(100, 0, -45), Vector3(174, 0, -45), Vector3(174, 0, -93), Vector3(100, 0, -93)],
 	]
 
 func _setup_npcs() -> void:
@@ -270,6 +305,7 @@ func _setup_bike() -> void:
 	_bike.visible = false
 	add_child(_bike)
 	_bike.driving_changed.connect(_on_driving_changed)
+	_bike.spawn_failed.connect(func(reason: String) -> void: _show_toast(reason)) # CR-32 全占/飞行 toast
 
 # ---------------------------------------------------------------- UI
 func _setup_ui() -> void:
@@ -307,6 +343,9 @@ func _setup_ui() -> void:
 	_map = MapPanel.new()
 	add_child(_map)
 	_map.bind_player(_player)
+	# CR-05 模态互斥:开地图关设置,开设置关地图,不再叠层
+	_map.opened.connect(func() -> void: _panel.close_panel())
+	_panel.opened.connect(func() -> void: _map.close_map())
 	_map.teleport_requested.connect(_on_teleport)
 	_map.navigate_requested.connect(func(n: String, pos: Vector3) -> void:
 		_nav_name = n
@@ -357,15 +396,20 @@ func _setup_bike_buttons() -> void:
 	add_child(layer)
 	_btn_spawn = _bike_button("电车", -124, -316)
 	_btn_spawn.pressed.connect(func() -> void:
-		if not _bike.driving:
-			_bike.spawn_beside(_player))
+		if _bike.driving:
+			return
+		if _player.flying:
+			_show_toast("飞行中不能生成电车,请先落地") # CR-32
+			return
+		_bike.spawn_beside(_player))
 	layer.add_child(_btn_spawn)
 	_btn_drive = _bike_button("驾驶", -228, -316)
 	_btn_drive.visible = false
 	_btn_drive.pressed.connect(func() -> void:
 		if _player.flying:
-			_player.toggle_fly()
-		_bike.start_driving(_player))
+			_player.toggle_fly(true)
+		if not _bike.start_driving(_player):
+			_show_toast("离电车太远,靠近一点再驾驶"))
 	layer.add_child(_btn_drive)
 	_btn_exit = _bike_button("下车", -228, -316)
 	_btn_exit.visible = false
@@ -381,18 +425,42 @@ func _on_driving_changed(driving: bool) -> void:
 	_btn_light.visible = driving
 	_btn_spawn.visible = not driving
 	if driving and _player.flying:
-		_player.toggle_fly()
+		_player.toggle_fly(true)
+	# CR-09 天气跟随目标驾驶时切电车(玩家本体亦每帧同步,双保险)
+	if _weather != null:
+		_weather.set_target(_bike if driving else _player)
+
+## CR-09 有效位置:驾驶中用电车坐标,其余用玩家坐标(天气/打卡/地点/对话共用)
+func _effective_pos() -> Vector3:
+	if _bike != null and _bike.driving:
+		return _bike.global_position
+	return _player.global_position
+
+## CR-06 安卓返回键(project.godot quit_on_go_back=false):依次关地图/设置/对话,都关才退出
+func _notification(what: int) -> void:
+	if what != NOTIFICATION_WM_GO_BACK_REQUEST:
+		return
+	if _map != null and _map.is_open():
+		_map.close_map()
+	elif _panel != null and _panel.is_open():
+		_panel.close_panel()
+	elif _talking != null:
+		_end_talk()
+	else:
+		get_tree().quit()
 
 # ---------------------------------------------------------------- 设置应用
 func _apply_settings() -> void:
 	_settings.apply(get_viewport())
 	_sun.shadow_enabled = _settings.shadows_enabled()
 	_sun.directional_shadow_max_distance = [0.0, 320.0, 700.0][_settings.shadow_level]
-	_player.camera.far = maxf(_settings.view_distance, 200.0)
+	_player.camera.far = _settings.view_distance # CR-33 far 统一读设置,不设200下限
+	_bike.set_camera_far(_settings.view_distance) # CR-33 电车相机同数值
 	var show: int = mini(_settings.npc_count(), _npcs.size())
 	for i in _npcs.size():
-		_npcs[i].visible = i < show
-		_npcs[i].set_process(i < show)
+		_npcs[i].set_active(i < show) # CR-34 隐藏停动画,不只关脚本
+	if _talking != null and not _talking.visible:
+		_end_talk() # CR-29 对话中降画质隐藏该 NPC 立即结束对话
 	if _trees != null and _tree_total > 0:
 		_trees.multimesh.visible_instance_count = int(round(_tree_total * _settings.tree_density()))
 	_weather.set_quality(clampi(_settings.shadow_level, 0, 2))
@@ -401,11 +469,14 @@ func _apply_settings() -> void:
 func _process(delta: float) -> void:
 	if _bike == null or _player == null:
 		return
-	# 模态面板打开时禁用游戏输入（审计修复接线）
-	_hud.set_input_enabled(not _panel.is_open() and not _map.is_open())
+	# CR-05 模态打开时 HUD/玩家键盘/电车键盘全禁用(触屏+键盘双路隔离)
+	var modal_open: bool = _panel.is_open() or _map.is_open()
+	_hud.set_input_enabled(not modal_open)
+	_player.set_input_enabled(not modal_open)
+	_bike.set_input_enabled(not modal_open)
 	# 驾驶与飞行互斥
 	if _bike.driving and _player.flying:
-		_player.toggle_fly()
+		_player.toggle_fly(true)
 	_btn_drive.visible = _bike.is_spawned() and not _bike.driving \
 		and _bike.distance_to_player(_player) < 2.5
 	_update_talk()
@@ -416,7 +487,7 @@ func _process(delta: float) -> void:
 		_update_location()
 
 func _update_location() -> void:
-	var p := _player.global_position
+	var p := _effective_pos() # CR-09 驾驶中地点名跟随电车
 	var best := ""
 	for b in Campus.buildings():
 		if absf(p.x - float(b["x"])) < float(b["w"]) * 0.5 + 8.0 \
@@ -430,6 +501,16 @@ func _update_location() -> void:
 				best = str(a["name"])
 				break
 	_hud.set_location(best)
+	# CR-27 室内判定:在建筑 AABB 内且高度低于楼高 -> 关雨雪粒子
+	var indoor := false
+	for b in Campus.buildings():
+		var height: float = float(b.get("floors", 1)) * float(b.get("floor_height", 3.6))
+		if absf(p.x - float(b["x"])) < float(b["w"]) * 0.5 \
+				and absf(p.z - float(b["z"])) < float(b["d"]) * 0.5 \
+				and p.y < height:
+			indoor = true
+			break
+	_weather.set_indoor(indoor)
 
 # ---------------------------------------------------------------- 校验截图
 func _maybe_screenshot() -> void:
@@ -442,9 +523,9 @@ func _maybe_screenshot() -> void:
 	match mode:
 		"interior":
 			# 教学楼1走廊内朝东看教室
-			_player.setup(Vector3(8, 0.4, 106), 90)
+			_player.teleport(Vector3(8, 0.4, 106), 90)
 		"classroom":
-			_player.setup(Vector3(20, 0.4, 112), 0)
+			_player.teleport(Vector3(20, 0.4, 112), 0)
 		"settings":
 			_panel.toggle_panel()
 		"map":
@@ -454,20 +535,20 @@ func _maybe_screenshot() -> void:
 			_apply_time()
 			_flashlight.visible = true
 		"teaching":
-			_player.setup(Vector3(33, 0.4, 140), 0)
+			_player.teleport(Vector3(33, 0.4, 140), 0)
 		"dorm":
-			_player.setup(Vector3(33, 0.4, -105), 180)
+			_player.teleport(Vector3(33, 0.4, -105), 180)
 		"canteen":
-			_player.setup(Vector3(-46, 0.4, -100), 180)
+			_player.teleport(Vector3(-46, 0.4, -100), 180)
 		"playground":
-			_player.setup(Vector3(82, 0.4, 47), 90)
+			_player.teleport(Vector3(82, 0.4, 47), 90)
 		"basketball":
-			_player.setup(Vector3(137, 0.4, -28), 180)
+			_player.teleport(Vector3(137, 0.4, -28), 180)
 		"training":
-			_player.setup(Vector3(-133, 0.4, 136), 0)
+			_player.teleport(Vector3(-133, 0.4, 136), 0)
 		"overview":
-			_player.setup(Vector3(-50, 150, 300), 0)
-			_player.toggle_fly()
+			_player.teleport(Vector3(-50, 150, 300), 0)
+			_player.toggle_fly(true)
 	await get_tree().create_timer(1.6).timeout
 	var img := get_viewport().get_texture().get_image()
 	img.save_png("/tmp/campus_m4_" + mode + ".png")
@@ -496,6 +577,7 @@ func _setup_extras() -> void:
 		spots.append(Vector3(73, 0, z))
 	for x in range(-180, 181, 36):
 		spots.append(Vector3(x, 0, -99))
+	spots = _filter_spots(spots) # CR-11 路灯剔除食堂/宿舍/篮球场内点位
 	pole_mm.instance_count = spots.size()
 	head_mm.instance_count = spots.size()
 	for i in spots.size():
@@ -606,22 +688,30 @@ func _setup_side_buttons() -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 11
 	add_child(layer)
-	# 左侧中部纵列（避开小地图与摇杆）：时间/手电/拍照/视角/校服
-	_btn_time = _side_button("时间", 260)
+	# CR-07 左侧纵列上移压缩(252起步距52,末钮底456<摇杆顶464,720高不压摇杆):
+	# 时间/手电/拍照/视角;校服移右上地图钮下方,彻底避开摇杆
+	_btn_time = _side_button("时间", 252)
 	_btn_time.pressed.connect(_cycle_time)
 	layer.add_child(_btn_time)
-	var b_flash := _side_button("手电", 316)
+	var b_flash := _side_button("手电", 304)
 	b_flash.pressed.connect(func() -> void:
 		_flashlight.visible = not _flashlight.visible
 		_show_toast("手电筒" + ("开" if _flashlight.visible else "关")))
 	layer.add_child(b_flash)
-	var b_photo := _side_button("拍照", 372)
+	var b_photo := _side_button("拍照", 356)
 	b_photo.pressed.connect(_take_photo)
 	layer.add_child(b_photo)
-	var b_view := _side_button("视角", 428)
+	var b_view := _side_button("视角", 408)
 	b_view.pressed.connect(_toggle_view)
 	layer.add_child(b_view)
-	var b_uniform := _side_button("校服", 484)
+	var b_uniform := _side_button("校服", 128)
+	b_uniform.position = Vector2(-104, 128) # 右上:设置(16..72)/地图(72..120)下方
+	b_uniform.anchor_left = 1.0
+	b_uniform.anchor_right = 1.0
+	b_uniform.offset_left = -104
+	b_uniform.offset_right = -16
+	b_uniform.offset_top = 128
+	b_uniform.offset_bottom = 176
 	b_uniform.pressed.connect(_toggle_uniform)
 	layer.add_child(b_uniform)
 	# 导航距离 + 打卡提示
@@ -659,23 +749,23 @@ func _show_toast(text: String) -> void:
 		_toast.text = text
 		_toast_timer = 3.0
 
-# 昼夜：预设循环 清晨6.5/正午12/黄昏18.5/夜晚21.5/自动流逝
+# CR-28 昼夜预设 清晨7.5/正午12/黄昏17.5/夜晚21.5/自动(原6.5近夜/18.5全夜)
 func _cycle_time() -> void:
-	var presets := [6.5, 12.0, 18.5, 21.5]
+	var presets := [7.5, 12.0, 17.5, 21.5]
 	if _time_auto:
 		_time_auto = false
 		_hour = presets[0]
 	else:
-		var idx := -1
-		for i in presets.size():
-			if absf(_hour - presets[i]) < 0.01:
-				idx = i
-		if idx == presets.size() - 1:
+		# CR-28 初始10时首次按跳到下一个预设(12)而非回退清晨
+		var next_hour := -1.0
+		for preset in presets:
+			if preset > _hour + 0.01:
+				next_hour = preset
+				break
+		if next_hour < 0.0:
 			_time_auto = true
-		elif idx >= 0:
-			_hour = presets[idx + 1]
 		else:
-			_hour = presets[0]
+			_hour = next_hour
 	_apply_time()
 	_update_time_button()
 	_show_toast("时间：" + ("自动流逝" if _time_auto else _hour_text()))
@@ -692,7 +782,8 @@ func _update_time_button() -> void:
 func _apply_time() -> void:
 	# 太阳高度：6时日出 18时日落，正午最高
 	var day_t: float = clampf((_hour - 6.0) / 12.0, 0.0, 1.0)
-	var elev: float = sin(day_t * PI) # 0..1..0
+	# CR-28 elev 曲线 pow0.6 抬升低太阳:7.5时清晨微亮/17.5时黄昏未全黑
+	var elev: float = pow(maxf(sin(day_t * PI), 0.0), 0.6)
 	var is_day: bool = _hour > 5.5 and _hour < 18.5
 	_sun.rotation_degrees = Vector3(-8.0 - elev * 55.0, -90.0 + day_t * 180.0, 0)
 	_weather.time_sun_scale = clampf(elev * 1.15, 0.0, 1.0) if is_day else 0.0
@@ -751,13 +842,15 @@ func _take_photo() -> void:
 	_show_toast("照片已保存" if err == OK else "拍照失败")
 
 func _on_teleport(target_name: String, pos: Vector3, yaw_deg: float) -> void:
-	# 驾驶中先下车，电车一并传送到身旁；飞行中落回地面
+	# CR-31 驾驶中显式 detach(取消 pending 下车)防竞态,电车一并到身旁;飞行落回地面
 	var was_driving := _bike.driving
 	if was_driving:
-		_bike.stop_driving()
+		_bike.detach_for_teleport()
+	if _talking != null:
+		_end_talk()
 	if _player.flying:
-		_player.toggle_fly()
-	_player.setup(pos, yaw_deg)
+		_player.toggle_fly(true)
+	_player.teleport(pos, yaw_deg) # CR-22 传送不改重生点
 	if was_driving:
 		_bike.spawn_beside(_player)
 	_nav_target = Vector3.INF
@@ -793,7 +886,7 @@ func _update_extras(delta: float) -> void:
 			_toast.text = ""
 	# 导航箭头+距离
 	if _nav_target != Vector3.INF:
-		var p := _player.global_position
+		var p := _effective_pos() # CR-09 驾驶中导航跟随电车
 		var dist: float = Vector2(p.x - _nav_target.x, p.z - _nav_target.z).length()
 		_nav_arrow.visible = true
 		_nav_arrow.global_position = p + Vector3(0, 2.6 + sin(Time.get_ticks_msec() * 0.004) * 0.12, 0)
@@ -809,11 +902,12 @@ func _update_extras(delta: float) -> void:
 			_show_toast("已到达「%s」" % _nav_name)
 	else:
 		_nav_arrow.visible = false
-	# 打卡检测
-	var pp := _player.global_position
+	# 打卡检测(CR-09 驾驶坐标/CR-30 每点半径+高度判定,飞行/屋顶路过不打卡)
+	var pp := _effective_pos()
 	for pt in CHECKIN_POINTS:
 		var nm: String = pt[0]
-		if not _checkins.get(nm, false) and Vector2(pp.x - float(pt[1]), pp.z - float(pt[2])).length() < 9.0:
+		if not _checkins.get(nm, false) and absf(pp.y) < 3.0 \
+				and Vector2(pp.x - float(pt[1]), pp.z - float(pt[2])).length() < float(pt[3]):
 			_checkins[nm] = true
 			_save_checkins()
 			_show_toast("打卡成功「%s」 %d/%d" % [nm, _checkin_count(), CHECKIN_POINTS.size()])
@@ -842,6 +936,13 @@ func _setup_talkable() -> void:
 		mark.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		mark.position = Vector3(0, 2.05, 0)
 		npc.add_child(mark)
+	# CR-29 可互动 NPC 排到可见名单前:低画质只显示前 N 个时可互动优先可见
+	var reordered: Array[NPC] = []
+	reordered.append_array(_talkable)
+	for npc in _npcs:
+		if not _talkable.has(npc):
+			reordered.append(npc)
+	_npcs = reordered
 	print("[M3] talkable npcs: ", _talkable.size(), "/", _npcs.size())
 
 func _setup_talk_ui(layer: CanvasLayer) -> void:
@@ -882,13 +983,14 @@ func _setup_talk_ui(layer: CanvasLayer) -> void:
 				(event is InputEventMouseButton and event.pressed):
 			_end_talk())
 
-func _pick_line() -> String:
+func _pick_line(npc_pos: Vector3) -> String:
 	var pool: Array = []
 	pool.append_array(_dialogue.get("general", []))
 	var wpool: Dictionary = _dialogue.get("weather", {})
 	pool.append_array(wpool.get(_settings.weather, []))
 	var ppool: Dictionary = _dialogue.get("place", {})
-	var loc := _hud_location_text()
+	# CR-29 地点按 NPC 位置查(原按玩家位置),且查 areas/校门使操场/广场/校门三池可命中
+	var loc := _place_name_at(npc_pos)
 	for key in ppool.keys():
 		if loc.contains(key):
 			pool.append_array(ppool[key])
@@ -896,8 +998,14 @@ func _pick_line() -> String:
 		return "你好呀！"
 	return str(pool[randi() % pool.size()])
 
-func _hud_location_text() -> String:
-	var p := _player.global_position
+func _place_name_at(p: Vector3) -> String:
+	for a in Campus.areas():
+		if absf(p.x - float(a["x"])) < float(a["w"]) * 0.5 \
+				and absf(p.z - float(a["z"])) < float(a["d"]) * 0.5:
+			return str(a["name"]) # 中央广场/400m操场/篮球场/停车场
+	var gate: Dictionary = Campus.data().get("gate", {})
+	if Vector2(p.x - float(gate.get("x", -50.0)), p.z - float(gate.get("z", 136.0))).length() < 18.0:
+		return "校门"
 	for b in Campus.buildings():
 		if absf(p.x - float(b["x"])) < float(b["w"]) * 0.5 + 12.0 \
 				and absf(p.z - float(b["z"])) < float(b["d"]) * 0.5 + 12.0:
@@ -908,8 +1016,8 @@ func _start_talk() -> void:
 	if _talk_near == null or _talking != null:
 		return
 	_talking = _talk_near
-	_talking.pause_and_face(_player.global_position)
-	_dialog_label.text = "同学：" + _pick_line() + "\n（点对话框关闭）"
+	_talking.pause_and_face(_effective_pos())
+	_dialog_label.text = "同学：" + _pick_line(_talking.global_position) + "\n（点对话框关闭）"
 	_dialog_panel.visible = true
 	_btn_talk.visible = false
 
@@ -918,11 +1026,14 @@ func _end_talk() -> void:
 		_talk_cooldown[_talking] = Time.get_ticks_msec() + 60000
 		_talking.resume_walk()
 		_talking = null
-	_dialog_panel.visible = false
+	if _dialog_panel != null:
+		_dialog_panel.visible = false
 
 func _update_talk() -> void:
 	if _talking != null:
-		if _player.global_position.distance_to(_talking.global_position) > 6.0:
+		# CR-29 隐藏(降画质)或远离(驾驶坐标 CR-09)都结束对话
+		if not _talking.visible \
+				or _effective_pos().distance_to(_talking.global_position) > 6.0:
 			_end_talk()
 		return
 	_talk_near = null
@@ -932,7 +1043,7 @@ func _update_talk() -> void:
 			continue
 		if int(_talk_cooldown.get(npc, 0)) > now:
 			continue
-		if _player.global_position.distance_to(npc.global_position) < 3.0:
+		if _effective_pos().distance_to(npc.global_position) < 3.0:
 			_talk_near = npc
 			break
 	if _btn_talk != null:

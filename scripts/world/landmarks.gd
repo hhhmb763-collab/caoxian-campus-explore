@@ -75,7 +75,9 @@ static func _main_building() -> void:
 	# 横档（按层高分格）+ 顶部收边
 	for ty: float in [3.9, 7.8, curtain_top]:
 		WB.box(Vector3(cx, ty, fz + 0.1), Vector3(17.4, 0.2, 0.14), C_FRAME)
-	WB.box(Vector3(cx, 0.55, fz + 0.08), Vector3(17.4, 0.4, 0.2), C_STONE)
+	# CR-01：底部石材带避开中央 5m 门洞，只做两侧段，不挡腿
+	for s2: float in [-1.0, 1.0]:
+		WB.box(Vector3(cx + s2 * 5.6, 0.55, fz + 0.08), Vector3(6.2, 0.4, 0.2), C_STONE)
 
 	# 宽台阶加强：22m 宽四级（原有 10m 宽台阶在其内侧带碰撞）
 	for i in range(4):
@@ -84,9 +86,9 @@ static func _main_building() -> void:
 	for s: float in [-1.0, 1.0]: # 台阶侧挡墙（斜面近似）
 		WB.box_rot(Vector3(cx + s * 11.2, 0.45, 22.2), Vector3(0.4, 0.35, 4.6), C_STONE, Vector3(-0.1, 0, 0))
 	# 雨棚加宽 + 边柱（原雨棚 11m 宽在其下方）
-	WB.box(Vector3(cx, 4.18, 20.1), Vector3(18.0, 0.16, 4.4), C_ROOF)
+	WB.box(Vector3(cx, 4.18, 20.1), Vector3(18.0, 0.16, 4.4), C_ROOF, true)
 	for s: float in [-1.0, 1.0]:
-		WB.cyl(Vector3(cx + s * 8.2, 2.05, 21.9), Vector3(0.32, 4.1, 0.32), C_FRAME)
+		WB.cyl(Vector3(cx + s * 8.2, 2.05, 21.9), Vector3(0.32, 4.1, 0.32), C_FRAME, true)
 
 
 # ---------------------------------------------------------------- 校门
@@ -112,7 +114,7 @@ static func _gate() -> void:
 	# --- 红色石碑：长 12m、高 2.2m，深红碑体 + 金字朝南（北面同字）---
 	var sx := -72.0
 	var sz := 128.0
-	WB.box(Vector3(sx, 0.25, sz), Vector3(13.0, 0.5, 1.7), C_STONE) # 碑座
+	WB.box(Vector3(sx, 0.25, sz), Vector3(13.0, 0.5, 1.7), C_STONE, true) # 碑座
 	WB.box(Vector3(sx, 1.35, sz), Vector3(12.0, 2.2, 0.9), C_RED_DARK, true) # 碑体（碰撞）
 	WB.box(Vector3(sx, 2.62, sz), Vector3(12.6, 0.32, 1.35), Color.html("#6e1717")) # 碑顶压石
 	for s: float in [-1.0, 1.0]:
@@ -136,19 +138,21 @@ static func _gate() -> void:
 		var bx := -60.1 + i * 3.32
 		WB.box_rot(Vector3(bx, 0.8, gz), Vector3(2.1, 0.07, 0.07), C_SILVER, Vector3(0, 0, 0.55))
 		WB.box_rot(Vector3(bx, 0.8, gz), Vector3(2.1, 0.07, 0.07), C_SILVER, Vector3(0, 0, -0.55))
-	WB.box(Vector3(-44.7, 0.85, gz), Vector3(0.55, 1.7, 0.65), C_RED_DARK) # 门头机箱
-	WB.box(Vector3(-62.6, 0.6, gz), Vector3(1.3, 1.2, 0.95), C_WALL_GREY) # 驱动箱
+	WB.box(Vector3(-44.7, 0.85, gz), Vector3(0.55, 1.7, 0.65), C_RED_DARK, true) # 门头机箱
+	WB.box(Vector3(-62.6, 0.6, gz), Vector3(1.3, 1.2, 0.95), C_WALL_GREY, true) # 驱动箱
+	# CR-24：伸缩门展开段加纯碰撞盒（栏杆视觉稀疏），东侧 -45~-37 通行口保持开放
+	WB.collide_box(Vector3(-53.5, 0.7, gz), Vector3(17.0, 1.4, 0.35))
 
 	# --- 门卫室：开口西侧小房，平顶出挑，南窗+东窗朝向入口 ---
 	var gx := -69.0
 	var gzz := 154.0
-	WB.box(Vector3(gx, 1.55, gzz), Vector3(7.0, 3.1, 5.0), Color.html("#e3ded0"))
-	WB.box(Vector3(gx, 3.32, gzz), Vector3(7.9, 0.32, 5.9), C_ROOF)
+	WB.box(Vector3(gx, 1.55, gzz), Vector3(7.0, 3.1, 5.0), Color.html("#e3ded0"), true)
+	WB.box(Vector3(gx, 3.32, gzz), Vector3(7.9, 0.32, 5.9), C_ROOF, true)
 	WB.box(Vector3(gx + 0.9, 1.95, gzz + 2.56), Vector3(4.4, 1.35, 0.12), Color.html("#33506b"), false, 0.0, "glass")
 	WB.box(Vector3(gx + 3.56, 1.95, gzz), Vector3(0.12, 1.35, 3.2), Color.html("#33506b"), false, 0.0, "glass")
 	WB.box(Vector3(gx - 2.4, 1.15, gzz + 2.56), Vector3(1.05, 2.3, 0.12), C_FRAME) # 门
 	WB.sign_label("门卫室", Vector3(gx + 0.9, 2.92, gzz + 2.62), 0.55, C_ROOF, 0.0)
-	WB.box(Vector3(gx - 3.75, 2.3, gzz - 1.2), Vector3(0.5, 0.8, 1.1), C_SILVER) # 空调外机
+	WB.box(Vector3(gx - 3.75, 2.3, gzz - 1.2), Vector3(0.5, 0.8, 1.1), C_SILVER, true) # 空调外机
 
 
 # ---------------------------------------------------------------- 操场看台
@@ -165,7 +169,19 @@ static func _stand() -> void:
 		var tx := 85.2 - i * 1.18
 		var c := C_STONE_LIGHT if i % 2 == 0 else C_STONE
 		WB.box(Vector3(tx, top * 0.5, cz), Vector3(1.25, top, 50.0), c, true)
-	WB.box(Vector3(86.15, 0.45, cz), Vector3(0.6, 0.9, 50.0), C_STONE, true) # 前挡墙
+	# CR-26：前挡墙在中央红毯与两条走道处留 3m 入口（其余段保留），入口外加两级台阶上首排
+	var gap_centers: Array[float] = [cz - 10.5, cz, cz + 10.5]
+	var wall_cursor := cz - 25.0
+	for gap_c in gap_centers:
+		var seg_len: float = (gap_c - 1.5) - wall_cursor
+		if seg_len > 0.05:
+			WB.box(Vector3(86.15, 0.45, wall_cursor + seg_len * 0.5), Vector3(0.6, 0.9, seg_len), C_STONE, true)
+		wall_cursor = gap_c + 1.5
+		WB.box(Vector3(87.35, 0.15, gap_c), Vector3(1.1, 0.3, 3.0), C_STONE_LIGHT, true)
+		WB.box(Vector3(86.75, 0.3, gap_c), Vector3(0.9, 0.6, 3.0), C_STONE_LIGHT, true)
+	var tail_len: float = (cz + 25.0) - wall_cursor
+	if tail_len > 0.05:
+		WB.box(Vector3(86.15, 0.45, wall_cursor + tail_len * 0.5), Vector3(0.6, 0.9, tail_len), C_STONE, true)
 	for s: float in [-1.0, 1.0]: # 两侧翼墙
 		WB.box(Vector3(80.5, 2.5, cz + s * 25.2), Vector3(10.5, 5.0, 0.6), C_STONE_LIGHT, true)
 	# 座椅：长椅段阵列，黄/蓝/红三色分区（沿 z 南→北：红/蓝/黄），留两条走道
@@ -177,14 +193,15 @@ static func _stand() -> void:
 				continue # 走道
 			var seat_z := cz - 22.5 + j * 3.0
 			var zone := 0 if j < 5 else (1 if j < 11 else 2)
-			WB.box(Vector3(tx - 0.12, tier_top[i] + 0.26, seat_z), Vector3(0.62, 0.52, 2.55), zone_colors[zone])
+			WB.box(Vector3(tx - 0.12, tier_top[i] + 0.26, seat_z), Vector3(0.62, 0.52, 2.55), zone_colors[zone], true)
 	# 走道斜坡面 + 中央红毯坡道
+	# CR-26：走道/红毯斜坡带碰撞（台阶高差 0.55m 超 floor_snap，靠斜坡逐级可走上顶排）
 	for az: float in [cz - 10.5, cz + 10.5]:
-		WB.box_rot(Vector3(80.7, 2.95, az), Vector3(9.6, 0.14, 2.4), Color.html("#8f8b7e"), Vector3(0, 0, -0.43))
-	WB.box_rot(Vector3(80.7, 2.98, cz), Vector3(9.6, 0.1, 3.0), C_RED, Vector3(0, 0, -0.43))
+		WB.box_rot(Vector3(80.7, 2.95, az), Vector3(9.6, 0.14, 2.4), Color.html("#8f8b7e"), Vector3(0, 0, -0.43), true)
+	WB.box_rot(Vector3(80.7, 2.98, cz), Vector3(9.6, 0.1, 3.0), C_RED, Vector3(0, 0, -0.43), true)
 	# 主席台桌（前排中央）
 	for i in range(3):
-		WB.box(Vector3(85.3, 1.35, cz - 4.4 + i * 4.4), Vector3(0.9, 0.85, 3.8), Color.html("#7a4a2b"))
+		WB.box(Vector3(85.3, 1.35, cz - 4.4 + i * 4.4), Vector3(0.9, 0.85, 3.8), Color.html("#7a4a2b"), true)
 
 	# 舞台背景墙（碰撞）+ 奥运五环（彩色圆盘+墙色内盘描边，朝东）
 	WB.box(Vector3(75.0, 4.75, cz), Vector3(0.6, 9.5, 38.0), Color.html("#e8e4d8"), true)
@@ -210,9 +227,9 @@ static func _stand() -> void:
 	# 顶棚：后立柱 + 斜顶（东缘抬高）+ 斜撑 + 前沿横梁挂红横幅
 	for i in range(5):
 		var pz := cz - 20.0 + i * 10.0
-		WB.cyl(Vector3(75.9, 5.5, pz), Vector3(0.36, 11.0, 0.36), C_FRAME)
+		WB.cyl(Vector3(75.9, 5.5, pz), Vector3(0.36, 11.0, 0.36), C_FRAME, true)
 		WB.box_rot(Vector3(81.2, 10.55, pz), Vector3(11.0, 0.18, 0.18), C_FRAME, Vector3(0, 0, 0.13))
-	WB.box_rot(Vector3(80.8, 11.3, cz), Vector3(13.5, 0.28, 54.0), C_ROOF, Vector3(0, 0, 0.175))
+	WB.box_rot(Vector3(80.8, 11.3, cz), Vector3(13.5, 0.28, 54.0), C_ROOF, Vector3(0, 0, 0.175), true)
 	WB.box_rot(Vector3(80.8, 11.06, cz), Vector3(13.5, 0.1, 54.0), C_STONE_LIGHT, Vector3(0, 0, 0.175))
 	WB.box(Vector3(86.9, 10.15, cz), Vector3(0.3, 1.35, 30.0), C_FRAME) # 前沿横梁
 	WB.box(Vector3(87.12, 10.15, cz), Vector3(0.14, 1.2, 24.0), C_RED) # 红横幅
@@ -291,7 +308,7 @@ static func _teaching_buildings() -> void:
 		WB.sign_label("教\n学\n楼", Vector3(east_x + 0.35, 10.6, cz - 6.0), 1.7, C_GOLD, PI / 2.0)
 		# 红色展板（朝东）：板体 + 金边 + 标题 + 白字行简化条纹
 		var board_z := cz + 5.5
-		WB.box(Vector3(east_x + 0.18, 8.2, board_z), Vector3(0.28, 7.5, 4.6), C_RED_DARK)
+		WB.box(Vector3(east_x + 0.18, 8.2, board_z), Vector3(0.28, 7.5, 4.6), C_RED_DARK, true)
 		for s: float in [-1.0, 1.0]:
 			WB.box(Vector3(east_x + 0.2, 8.2 + s * 3.85, board_z), Vector3(0.32, 0.28, 4.85), C_GOLD)
 		WB.sign_label("专业设置", Vector3(east_x + 0.42, 10.9, board_z), 0.62, Color.WHITE, PI / 2.0)
@@ -299,7 +316,7 @@ static func _teaching_buildings() -> void:
 			WB.box(Vector3(east_x + 0.36, 9.7 - i * 0.88, board_z), Vector3(0.06, 0.17, 3.6), Color.html("#f0e6da"))
 		# 南立面红色竖幅（朝南）
 		var south_z := cz + ds[k] * 0.5
-		WB.box(Vector3(60.0, 11.0, south_z + 0.28), Vector3(1.7, 10.0, 0.22), C_RED)
+		WB.box(Vector3(60.0, 11.0, south_z + 0.28), Vector3(1.7, 10.0, 0.22), C_RED, true)
 		WB.sign_label("技\n能\n成\n才", Vector3(60.0, 11.0, south_z + 0.5), 1.15, Color.WHITE, 0.0)
 
 
@@ -317,7 +334,7 @@ static func _training_and_north() -> void:
 		WB.sign_label(str(nums[k]), Vector3(west_x - 0.48, 15.6, cz - 6.0), 1.25, C_RED_DARK, -PI / 2.0)
 		WB.sign_label("实\n训\n楼", Vector3(west_x - 0.35, 10.6, cz - 6.0), 1.7, C_GOLD, -PI / 2.0)
 		var south_z := cz + ds[k] * 0.5
-		WB.box(Vector3(-155.0, 11.0, south_z + 0.28), Vector3(1.7, 10.0, 0.22), C_RED)
+		WB.box(Vector3(-155.0, 11.0, south_z + 0.28), Vector3(1.7, 10.0, 0.22), C_RED, true)
 		WB.sign_label("实\n训\n育\n人", Vector3(-155.0, 11.0, south_z + 0.5), 1.15, Color.WHITE, 0.0)
 	# 北排宿舍 + 食堂：南立面顶部蓝底白字招牌（与入口招牌带呼应）
 	var north: Array = [
@@ -330,9 +347,9 @@ static func _training_and_north() -> void:
 		var bx: float = row[1]
 		var fz: float = row[2]
 		var top_y: float = row[3]
-		WB.box(Vector3(bx, top_y - 0.9, fz + 0.3), Vector3(13.0, 1.7, 0.3), C_ROOF, false, 0, "roof")
+		WB.box(Vector3(bx, top_y - 0.9, fz + 0.3), Vector3(13.0, 1.7, 0.3), C_ROOF, true, 0, "roof")
 		WB.sign_label(nm, Vector3(bx, top_y - 0.9, fz + 0.52), 1.3, Color.WHITE, 0.0)
 	# 艺体楼 / 党校：南立面顶部招牌（大平顶女儿墙下）
 	for row2 in [["艺体楼", 33.0], ["党校", -133.0]]:
-		WB.box(Vector3(row2[1], 12.6, -31.7), Vector3(13.0, 1.9, 0.3), C_ROOF, false, 0, "roof")
+		WB.box(Vector3(row2[1], 12.6, -31.7), Vector3(13.0, 1.9, 0.3), C_ROOF, true, 0, "roof")
 		WB.sign_label(row2[0], Vector3(row2[1], 12.6, -31.48), 1.45, Color.WHITE, 0.0)

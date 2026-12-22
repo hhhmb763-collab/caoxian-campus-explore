@@ -8,6 +8,7 @@ extends RefCounted
 const FPS_TIERS := [30, 45, 60, 90, 120]
 const QUALITY_NAMES := ["低", "中", "高", "自动", "自定义"]
 const SAVE_PATH := "user://settings.cfg"
+const WEATHER_KEYS := ["sunny", "cloudy", "rain", "snow", "storm"] # CR-21 天气白名单
 const SETTINGS_VERSION := 2 # v2: aa_mode 去 FXAA 档（0关/1MSAA2x/2MSAA4x）
 # 预设参数表：[渲染缩放, 阴影0关1低2高, 路人数, 抗锯齿0关1MSAA2x2MSAA4x, 可视距离m, 树木密度, 贴图0低1中2高]
 # FXAA 在 Compatibility 渲染器下官方不支持（安卓空操作），已移除该档；
@@ -38,6 +39,8 @@ func load_settings() -> void:
 		fps = int(cfg.get_value("display", "fps", 60))
 		quality_mode = clampi(int(cfg.get_value("display", "quality_mode", 3)), 0, 4)
 		weather = str(cfg.get_value("display", "weather", "sunny"))
+		if not WEATHER_KEYS.has(weather):
+			weather = "sunny" # CR-21 非法天气回退并在下次保存时收敛存档
 		perf_overlay = bool(cfg.get_value("display", "perf_overlay", false))
 		third_person = bool(cfg.get_value("display", "third_person", true))
 		render_scale = clampf(float(cfg.get_value("quality", "render_scale", 0.8)), 0.5, 1.0)
@@ -47,6 +50,7 @@ func load_settings() -> void:
 		if int(cfg.get_value("display", "settings_version", 1)) < SETTINGS_VERSION:
 			# 旧编码 0关/1FXAA/2MSAA2x/3MSAA4x -> 新编码 0关/1MSAA2x/2MSAA4x
 			aa_mode = [0, 1, 1, 2][aa_mode]
+		aa_mode = clampi(aa_mode, 0, 2) # CR-21 新版存档里的旧值3也收敛,不再原样存回
 		view_distance = clampf(float(cfg.get_value("quality", "view_distance", 420.0)), 150.0, 600.0)
 		tree_density_val = clampf(float(cfg.get_value("quality", "tree_density", 0.8)), 0.0, 1.0)
 		texture_quality = clampi(int(cfg.get_value("quality", "texture_quality", 1)), 0, 2)
@@ -56,6 +60,13 @@ func load_settings() -> void:
 		_apply_preset(_preset_index())
 
 func save_settings() -> void:
+	# CR-21 保存前统一收敛,非法值不回写存档
+	quality_mode = clampi(quality_mode, 0, 4)
+	aa_mode = clampi(aa_mode, 0, 2)
+	texture_quality = clampi(texture_quality, 0, 2)
+	shadow_level = clampi(shadow_level, 0, 2)
+	if not WEATHER_KEYS.has(weather):
+		weather = "sunny"
 	var cfg := ConfigFile.new()
 	cfg.set_value("display", "settings_version", SETTINGS_VERSION)
 	cfg.set_value("display", "fps", fps)
@@ -147,10 +158,10 @@ func apply(viewport: Viewport) -> void:
 		# Compatibility 不支持 FXAA，恒关 screen_space_aa 防旧值残留
 		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 		# 贴图质量运行时以 mipmap bias 实现（低=+1 更省显存带宽，高=-0.5 更锐利），无需重启
-		viewport.texture_mipmap_bias = [1.0, 0.0, -0.5][texture_quality]
+		viewport.texture_mipmap_bias = [1.0, 0.0, -0.5][clampi(texture_quality, 0, 2)] # CR-21 索引前 clamp 防越界
 
 func quality_label() -> String:
-	return QUALITY_NAMES[quality_mode]
+	return QUALITY_NAMES[clampi(quality_mode, 0, 4)]
 
 func npc_count() -> int:
 	return npc_cap

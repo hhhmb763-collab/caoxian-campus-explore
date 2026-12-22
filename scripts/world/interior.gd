@@ -186,8 +186,8 @@ static func _stairs(L: Dictionary) -> void:
 				var px: float = x_start + run * t
 				var py: float = y0 + fh * t
 				_box(px, py + 0.44, hz, 0.05, 0.88, 0.05, C_FRAME)
-		# 出梯平台（与上层楼板同高，带碰撞）
-		_box((hole_x1 + bay_x1) * 0.5, y0 + fh - 0.125, zc,
+		# 出梯平台（带碰撞）：顶面比上层楼板低 0.02 错高，避免与东侧楼板重叠区共面 z-fighting（CR-35）
+		_box((hole_x1 + bay_x1) * 0.5, y0 + fh - 0.145, zc,
 			bay_x1 - hole_x1, 0.25, STAIR_W, C_FLOOR, true)
 
 ## 楼梯间围墙（远侧纵墙）。靠走廊侧纵墙由隔墙逻辑生成（走廊式）或在此补（开敞式）。
@@ -342,13 +342,28 @@ static func _corridor_floors(L: Dictionary) -> void:
 		var fza: float = frz["z_part"]
 		var fzb: float = frz["z_outer"]
 		_wall_z(cx - LOBBY_HALF, minf(fza, fzb), maxf(fza, fzb), y, fh, 0.15, C_WALL)
-		# 背面东端墙：东侧最后一间房与楼梯间/空腔的分界（兼楼梯间西墙）
+		# 背面东端墙：东侧最后一间房与楼梯间/空腔的分界（兼楼梯间西墙）。
+		# CR-35：楼梯间远墙之外的东北空腔在此墙开门（靠远墙侧，避开宿舍上下铺），
+		# 空腔作储物间（货架+纸箱，带碰撞），每层可从背面东端房间进入，不再封闭。
 		if bool(L["has_stair"]):
 			var bay_x0: float = L["bay_x0"]
 			var brz := _room_z(L, -s)
 			var bza: float = brz["z_part"]
 			var bzb: float = brz["z_outer"]
-			_wall_z(bay_x0, minf(bza, bzb), maxf(bza, bzb), y, fh, 0.15, C_WALL)
+			var far_z: float = L["stair_far_z"]
+			var cavity_depth: float = absf(bzb - far_z)
+			var cavity_doors: Array = []
+			if cavity_depth > 1.6:
+				cavity_doors.append(Vector3(far_z - float(s) * 1.0, 1.05, DOOR_H))
+			_wall_z(bay_x0, minf(bza, bzb), maxf(bza, bzb), y, fh, 0.15, C_WALL, cavity_doors)
+			if cavity_depth > 1.6:
+				var ix1_c: float = L["ix1"]
+				var shelf_z: float = bzb + float(s) * 0.42
+				var sx: float = bay_x0 + 1.4
+				while sx < ix1_c - 0.8:
+					_box(sx, y + 0.95, shelf_z, 1.9, 1.9, 0.55, Color(0.45, 0.52, 0.58), true)
+					_box(sx, y + 0.28, shelf_z + float(s) * 0.75, 0.7, 0.56, 0.6, Color(0.72, 0.62, 0.48), true)
+					sx += 2.3
 		_stairwell_walls(L, y, f, false)
 		# ---- 灯光与家具 ----
 		_corridor_lights(L, y)
@@ -401,19 +416,19 @@ static func _lobby_extras(L: Dictionary, y: float) -> void:
 	match kind:
 		"main":
 			# 接待台 + 两侧沙发 + 背景发光墙面（贴走廊侧门厅口上方不可见，改贴侧墙）
-			_box(cx, y + 0.55, zc, 3.6, 1.1, 0.9, C_WOOD)
+			_box(cx, y + 0.55, zc, 3.6, 1.1, 0.9, C_WOOD, true)
 			_box(cx, y + 1.13, zc, 3.8, 0.06, 1.05, C_DARK)
 			for side_v in [-1.0, 1.0]:
 				var side: float = side_v
-				_box(cx + side * 2.45, y + 0.32, zc, 0.85, 0.64, 2.0, Color(0.20, 0.32, 0.48))
+				_box(cx + side * 2.45, y + 0.32, zc, 0.85, 0.64, 2.0, Color(0.20, 0.32, 0.48), true)
 				_box(cx + side * 2.85, y + 0.62, zc, 0.22, 0.85, 2.0, Color(0.16, 0.26, 0.40))
 			_plant(cx - 2.7, y, zc + float(s) * 2.6)
 			_plant(cx + 2.7, y, zc + float(s) * 2.6)
 		"dorm":
 			# 宿管台 + 闸机
-			_box(cx - 2.2, y + 0.55, zc, 1.8, 1.1, 0.8, C_WOOD)
+			_box(cx - 2.2, y + 0.55, zc, 1.8, 1.1, 0.8, C_WOOD, true)
 			for i in range(3):
-				_box(cx + 0.6 + float(i) * 0.95, y + 0.5, zc, 0.55, 1.0, 1.1, C_STEEL)
+				_box(cx + 0.6 + float(i) * 0.95, y + 0.5, zc, 0.55, 1.0, 1.1, C_STEEL, true)
 		_:
 			# 教学/实训：门厅两侧宣传栏
 			for side_v in [-1.0, 1.0]:
@@ -493,16 +508,16 @@ static func _furnish_training(x0: float, x1: float, side: int, z_outer: float, z
 		if bx > x1 - 1.2:
 			break
 		_box(bx, y + 0.88, zc, 0.95, 0.08, bench_len, C_WOOD_LIGHT)
-		_box(bx, y + 0.43, zc, 0.82, 0.82, bench_len - 0.3, Color(0.35, 0.40, 0.45))
+		_box(bx, y + 0.43, zc, 0.82, 0.82, bench_len - 0.3, Color(0.35, 0.40, 0.45), true)
 		for i in range(3):
 			var sz: float = zc + (float(i) - 1.0) * (bench_len / 3.2)
-			_box(bx + 0.85, y + 0.27, sz, 0.40, 0.54, 0.40, C_DARK)
+			_box(bx + 0.85, y + 0.27, sz, 0.40, 0.54, 0.40, C_DARK) # 圆凳小件不加碰撞
 			if i != 1:
 				_box(bx - 0.1, y + 1.08, sz, 0.5, 0.32, 0.62, C_DARK)
 				_box(bx - 0.1, y + 1.26, sz, 0.34, 0.04, 0.44, Color(0.55, 0.75, 0.90), false, "glow")
 	# 靠外墙器材柜
 	_box((x0 + x1) * 0.5, y + 0.95, z_outer - float(side) * 0.35,
-		minf(x1 - x0 - 2.0, 6.0), 1.9, 0.55, Color(0.45, 0.52, 0.58))
+		minf(x1 - x0 - 2.0, 6.0), 1.9, 0.55, Color(0.45, 0.52, 0.58), true)
 
 static func _furnish_dorm(x0: float, x1: float, side: int, z_part: float, z_outer: float, zc: float, y: float, seed: int) -> void:
 	var bedding: Array[Color] = [
@@ -518,12 +533,12 @@ static func _furnish_dorm(x0: float, x1: float, side: int, z_part: float, z_oute
 	# 窗下长书桌 + 两把椅子（面向窗）
 	var desk_w: float = maxf(x1 - x0 - 2.3, 1.2)
 	_box((x0 + x1) * 0.5, y + 0.74, z_outer - float(side) * 0.48, desk_w, 0.06, 0.68, C_DESK_TOP)
-	_box((x0 + x1) * 0.5, y + 0.36, z_outer - float(side) * 0.48, desk_w - 0.15, 0.70, 0.55, C_WOOD_LIGHT)
+	_box((x0 + x1) * 0.5, y + 0.36, z_outer - float(side) * 0.48, desk_w - 0.15, 0.70, 0.55, C_WOOD_LIGHT, true)
 	for i in range(2):
 		var chx: float = (x0 + x1) * 0.5 + (float(i) - 0.5) * desk_w * 0.52
 		_chair(chx, z_outer - float(side) * 1.12, y, Vector3(0, 0, float(side)), Color(0.30, 0.34, 0.40))
 	# 衣柜（靠走廊东角）+ 地毯 + 墙贴
-	_box(x1 - 0.58, y + 1.0, z_part + float(side) * 0.42, 1.0, 2.0, 0.6, C_WOOD)
+	_box(x1 - 0.58, y + 1.0, z_part + float(side) * 0.42, 1.0, 2.0, 0.6, C_WOOD, true)
 	_box((x0 + x1) * 0.5, y + 0.02, zc, 1.7, 0.025, 2.8, Color(0.55, 0.50, 0.44))
 	var poster_colors: Array[Color] = [Color(0.85, 0.55, 0.30), Color(0.35, 0.60, 0.80), Color(0.55, 0.75, 0.45)]
 	_box(x0 + 0.09, y + 1.75, zc, 0.05, 1.05, 0.78, poster_colors[seed % poster_colors.size()])
@@ -532,7 +547,7 @@ static func _bunk(x: float, z: float, y: float, side: int, guard_dir: float, bed
 	# 上下铺：长轴 z（2.05m），宽 0.95m，床头在外墙侧
 	for end_v in [-1.0, 1.0]:
 		var e: float = end_v
-		_box(x, y + 0.83, z + e * 1.0, 0.95, 1.66, 0.07, C_FRAME)
+		_box(x, y + 0.83, z + e * 1.0, 0.95, 1.66, 0.07, C_FRAME, true)
 	for level in range(2):
 		var my: float = y + 0.45 + float(level) * 0.92
 		_box(x, my, z, 0.88, 0.17, 1.95, bedding)
@@ -545,7 +560,7 @@ static func _furnish_office(x0: float, x1: float, side: int, z_part: float, z_ou
 	_box(x0 + 0.10, y + 1.75, zc, 0.07, 1.35, 3.2, C_FRAME)
 	_box(x0 + 0.15, y + 1.75, zc, 0.05, 1.2, 3.05, C_WHITE)
 	# 办公桌 2 列 x 2~3 排（带显示器），两列相对而坐
-	var rows: int = 3 if depth > 10.0 else 2
+	var rows: int = clampi(int(depth / 3.2), 2, 5) # 主楼进深大时多排，不再只占中央（CR-35）
 	for c in range(2):
 		var dx: float = x0 + 2.6 + float(c) * 2.9
 		if dx > x1 - 1.1:
@@ -555,7 +570,7 @@ static func _furnish_office(x0: float, x1: float, side: int, z_part: float, z_ou
 			var dz: float = zc + (float(r) - float(rows - 1) * 0.5) * 2.5
 			_office_desk(dx, dz, y, facing, seed + c * 10 + r)
 	# 文件柜（靠走廊墙）+ 绿植（窗角）
-	_box(x1 - 0.85, y + 0.9, z_part + float(side) * 0.38, 1.5, 1.8, 0.55, Color(0.55, 0.58, 0.62))
+	_box(x1 - 0.85, y + 0.9, z_part + float(side) * 0.38, 1.5, 1.8, 0.55, Color(0.55, 0.58, 0.62), true)
 	_plant(x0 + 0.65, y, z_outer - float(side) * 0.65)
 
 # ---------------------------------------------------------------- 开敞式建筑（食堂/场馆）
@@ -613,12 +628,12 @@ static func _furnish_canteen(L: Dictionary, y: float, f: int) -> void:
 		var counter_cx: float = (counter_x0 + counter_x1) * 0.5
 		var counter_len: float = counter_x1 - counter_x0
 		var counter_z: float = z_back_outer - float(back) * 1.55
-		_box(counter_cx, y + 0.53, counter_z, counter_len, 1.06, 0.95, C_STEEL)
+		_box(counter_cx, y + 0.53, counter_z, counter_len, 1.06, 0.95, C_STEEL, true)
 		_box(counter_cx, y + 1.09, counter_z, counter_len + 0.15, 0.06, 1.1, C_DARK)
 		_box(counter_cx, y + 0.78, counter_z - float(back) * 0.50, counter_len, 0.5, 0.05, C_RED)
 		_box(counter_cx, y + 1.48, counter_z - float(back) * 0.38, counter_len, 0.62, 0.05,
 			Color(0.75, 0.86, 0.94), false, "glass")
-		_box(counter_cx, y + 0.45, z_back_outer - float(back) * 0.45, counter_len, 0.9, 0.7, C_STEEL)
+		_box(counter_cx, y + 0.45, z_back_outer - float(back) * 0.45, counter_len, 0.9, 0.7, C_STEEL, true)
 		var mx: float = counter_x0 + 2.2
 		while mx < counter_x1 - 1.5:
 			_box(mx, y + 2.55, z_back_outer - float(back) * 0.12, 3.6, 0.85, 0.08,
@@ -633,6 +648,10 @@ static func _furnish_canteen(L: Dictionary, y: float, f: int) -> void:
 		while tz < cz + d * 0.5 - 2.6:
 			var skip: bool = _in_stair_bay(L, tx, tz, 1.6)
 			if f == 0 and absf(tx - cx) < 3.0:
+				skip = true
+			# CR-01 侧门通道：首层靠正面一排桌避开 ±0.32w 侧门洞
+			var w_c: float = L["w"]
+			if f == 0 and absf(absf(tx - cx) - w_c * 0.32) < 2.6 and (tz - cz) * float(s) > d * 0.5 - 5.2:
 				skip = true
 			if f == 0 and (tz - z_back_outer) * float(back) > -3.6:
 				skip = true
@@ -655,10 +674,10 @@ static func _canteen_table(x: float, z: float, y: float, seed: int) -> void:
 		return
 	var top_colors: Array[Color] = [Color(0.88, 0.86, 0.82), Color(0.80, 0.84, 0.86)]
 	_box(x, y + 0.74, z, 1.9, 0.07, 1.0, top_colors[seed % top_colors.size()])
-	_box(x, y + 0.36, z, 1.6, 0.70, 0.14, C_FRAME)
+	_box(x, y + 0.36, z, 1.6, 0.70, 0.14, C_FRAME, true)
 	for side_v in [-1.0, 1.0]:
 		var side: float = side_v
-		_box(x, y + 0.24, z + side * 0.82, 1.9, 0.48, 0.34, Color(0.25, 0.42, 0.65))
+		_box(x, y + 0.24, z + side * 0.82, 1.9, 0.48, 0.34, Color(0.25, 0.42, 0.65), true)
 
 static func _furnish_hall_ground(L: Dictionary, y: float) -> void:
 	var cz: float = L["cz"]
@@ -683,16 +702,21 @@ static func _furnish_hall_ground(L: Dictionary, y: float) -> void:
 		var shade: Color = C_CURTAIN if i % 2 == 0 else Color(0.46, 0.11, 0.16)
 		_box(ix0 + 0.28, y + curtain_h * 0.5 + 0.9, sz, 0.22, curtain_h, stage_w / float(seg_n) - 0.05, shade)
 	_box(ix0 + 0.35, y + fh - 0.52, cz, 0.18, 0.5, stage_w * 0.72, C_RED)
-	_box(ix0 + 4.6, y + 1.45, cz, 0.65, 1.05, 0.55, C_WOOD) # 讲台
-	_box(ix0 + 2.2, y + 1.28, cz - stage_w * 0.28, 2.6, 0.08, 0.8, C_WOOD) # 主席台长桌
-	_box(ix0 + 2.2, y + 1.28, cz + stage_w * 0.28, 2.6, 0.08, 0.8, C_WOOD)
+	_box(ix0 + 4.6, y + 1.45, cz, 0.65, 1.05, 0.55, C_WOOD, true) # 讲台
+	_box(ix0 + 2.2, y + 1.28, cz - stage_w * 0.28, 2.6, 0.08, 0.8, C_WOOD, true) # 主席台长桌
+	_box(ix0 + 2.2, y + 1.28, cz + stage_w * 0.28, 2.6, 0.08, 0.8, C_WOOD, true)
 	# 红座椅：排式长椅分段（中央+两侧过道），控制实例数
 	var seat_total: float = d - 8.0
 	var aisle: float = 1.9
 	var seg_len: float = (seat_total - aisle * 2.0) / 3.0
 	var row_x: float = stage_x1 + 2.6
 	var row_end: float = minf(ix1 - 3.0, stage_x1 + 34.0)
+	var cx_h: float = L["cx"]
 	while row_x < row_end:
+		# CR-35：正对南门（建筑中心 x）留南北向通道，座椅排不再横贯入口
+		if absf(row_x - cx_h) < 1.7:
+			row_x += 1.35
+			continue
 		for seg_i in range(3):
 			var seg_cz: float = cz - seat_total * 0.5 + seg_len * (float(seg_i) + 0.5) + aisle * float(seg_i)
 			if _in_stair_bay(L, row_x, seg_cz, 0.8):
@@ -701,21 +725,27 @@ static func _furnish_hall_ground(L: Dictionary, y: float) -> void:
 		row_x += 1.35
 	# 东端门厅：展板贴南北侧墙（不挡通道）+ 绿植
 	var fx: float = minf(ix1 - 6.0, row_end + 5.0)
+	var cx_b: float = L["cx"]
+	var w_b: float = L["w"]
+	var s_b: int = L["s"]
 	for side_v in [-1.0, 1.0]:
 		var side: float = side_v
 		for i in range(2):
 			var px: float = fx + float(i) * 5.2
 			if px > ix1 - 2.2:
 				continue
+			# CR-01：正面展板避开侧门洞（东侧展板原正挡东侧门）
+			if int(side) == s_b and absf(absf(px - cx_b) - w_b * 0.32) < 3.2:
+				continue
 			var pz: float = cz + side * (d * 0.5 - 1.1)
-			_box(px, y + 1.15, pz, 3.8, 2.3, 0.14, Color(0.16, 0.32, 0.55))
+			_box(px, y + 1.15, pz, 3.8, 2.3, 0.14, Color(0.16, 0.32, 0.55), true)
 			_box(px, y + 1.15, pz - side * 0.10, 3.5, 2.0, 0.05, C_WHITE)
 	_plant(ix1 - 1.2, y, cz - d * 0.5 + 1.6)
 	_plant(ix1 - 1.2, y, cz + d * 0.5 - 1.6)
 
 static func _seat_bench(x: float, zc: float, seg_len: float, y: float) -> void:
 	# 一排座椅段：底座 + 分格坐垫 + 靠背（面向西/舞台）
-	_box(x, y + 0.22, zc, 0.48, 0.44, seg_len, C_DARK)
+	_box(x, y + 0.22, zc, 0.48, 0.44, seg_len, C_DARK, true)
 	var cushions: int = maxi(2, int(seg_len / 1.9))
 	var cw: float = seg_len / float(cushions)
 	for i in range(cushions):
@@ -747,13 +777,13 @@ static func _long_table(x: float, z: float, y: float, len: float, head: bool) ->
 	# 长轴沿 z（主席桌）或 x（会议桌）由 head 区分朝向
 	if head:
 		_box(x, y + 0.76, z, 1.1, 0.08, len, C_WOOD)
-		_box(x, y + 0.37, z, 0.85, 0.72, len - 0.4, Color(0.38, 0.27, 0.18))
+		_box(x, y + 0.37, z, 0.85, 0.72, len - 0.4, Color(0.38, 0.27, 0.18), true)
 		for i in range(5):
 			var cz_i: float = z + (float(i) - 2.0) * (len / 5.5)
 			_chair(x - 1.05, cz_i, y, Vector3(1, 0, 0), C_DARK)
 	else:
 		_box(x, y + 0.76, z, len, 0.08, 1.5, C_WOOD_LIGHT)
-		_box(x, y + 0.37, z, len - 0.4, 0.72, 1.15, Color(0.48, 0.38, 0.26))
+		_box(x, y + 0.37, z, len - 0.4, 0.72, 1.15, Color(0.48, 0.38, 0.26), true)
 		for side_v in [-1.0, 1.0]:
 			var side: float = side_v
 			for i in range(3):
@@ -767,7 +797,7 @@ static func _desk_set(x: float, z: float, y: float, facing: Vector3, teacher: bo
 	var desk_w: float = 1.25 if teacher else 0.68
 	var desk_d: float = 0.65 if teacher else 0.48
 	_obox(x, y + 0.745, z, desk_w, 0.06, desk_d, facing, C_DESK_TOP)
-	_obox(x, y + 0.37, z, desk_w - 0.08, 0.70, desk_d - 0.10, facing, C_WOOD_LIGHT)
+	_obox(x, y + 0.37, z, desk_w - 0.08, 0.70, desk_d - 0.10, facing, C_WOOD_LIGHT, "box", true)
 	var chair_pos: Vector2 = _off(x, z, facing, 0.0, -(desk_d * 0.5 + 0.34))
 	_chair(chair_pos.x, chair_pos.y, y, facing, chair_c)
 	if not teacher and _hash01(seed) > 0.65:
@@ -778,7 +808,7 @@ static func _desk_set(x: float, z: float, y: float, facing: Vector3, teacher: bo
 
 static func _office_desk(x: float, z: float, y: float, facing: Vector3, seed: int) -> void:
 	_obox(x, y + 0.745, z, 1.5, 0.06, 0.75, facing, Color(0.82, 0.78, 0.72))
-	_obox(x, y + 0.37, z, 1.38, 0.70, 0.62, facing, Color(0.55, 0.52, 0.48))
+	_obox(x, y + 0.37, z, 1.38, 0.70, 0.62, facing, Color(0.55, 0.52, 0.48), "box", true)
 	# 显示器（一块发光屏，朝座椅）
 	var mp: Vector2 = _off(x, z, facing, -0.25, 0.24)
 	_obox(mp.x, y + 1.04, mp.y, 0.56, 0.38, 0.045, facing, Color(0.62, 0.76, 0.90), "glow")
@@ -789,12 +819,12 @@ static func _office_desk(x: float, z: float, y: float, facing: Vector3, seed: in
 		_obox(bp.x, y + 0.80, bp.y, 0.32, 0.05, 0.24, facing, Color(0.85, 0.85, 0.88))
 
 static func _chair(x: float, z: float, y: float, facing: Vector3, color: Color) -> void:
-	_obox(x, y + 0.24, z, 0.44, 0.48, 0.42, facing, color.darkened(0.18))
+	_obox(x, y + 0.24, z, 0.44, 0.48, 0.42, facing, color.darkened(0.18)) # 椅子小件不加碰撞，控形状数
 	var bp: Vector2 = _off(x, z, facing, 0.0, -0.24)
 	_obox(bp.x, y + 0.80, bp.y, 0.46, 0.58, 0.07, facing, color)
 
 static func _plant(x: float, y: float, z: float) -> void:
-	WB.cyl(Vector3(x, y + 0.28, z), Vector3(0.52, 0.56, 0.52), Color(0.62, 0.38, 0.28))
+	WB.cyl(Vector3(x, y + 0.28, z), Vector3(0.52, 0.56, 0.52), Color(0.62, 0.38, 0.28), true)
 	WB.sphere(Vector3(x, y + 1.05, z), Vector3(0.95, 1.05, 0.95), Color(0.24, 0.48, 0.26))
 
 # ---------------------------------------------------------------- 基础构件
@@ -803,13 +833,13 @@ static func _box(x: float, y: float, z: float, sx: float, sy: float, sz: float, 
 	WB.box(Vector3(x, y, z), Vector3(sx, sy, sz), color, collide, 0.0, kind)
 
 ## 按朝向摆放的盒子：right_len=左右宽，fwd_len=前后深，facing 为轴向单位向量。
-static func _obox(x: float, y: float, z: float, right_len: float, h: float, fwd_len: float, facing: Vector3, color: Color, kind: String = "box") -> void:
+static func _obox(x: float, y: float, z: float, right_len: float, h: float, fwd_len: float, facing: Vector3, color: Color, kind: String = "box", collide: bool = false) -> void:
 	var size: Vector3
 	if absf(facing.x) > 0.5:
 		size = Vector3(fwd_len, h, right_len)
 	else:
 		size = Vector3(right_len, h, fwd_len)
-	WB.box(Vector3(x, y, z), size, color, false, 0.0, kind)
+	WB.box(Vector3(x, y, z), size, color, collide, 0.0, kind)
 
 ## 在朝向坐标系里偏移：dr=向右，df=向前。返回世界 (x,z)。
 static func _off(x: float, z: float, facing: Vector3, dr: float, df: float) -> Vector2:
@@ -835,11 +865,23 @@ static func _wall_x(z: float, xa: float, xb: float, y0: float, h: float, thick: 
 	if xb > cursor + 0.01:
 		_box((cursor + xb) * 0.5, y0 + h * 0.5, z, xb - cursor, h, thick, color, true)
 
-## 沿 z 向的墙（固定 x），无门洞。za<zb。
-static func _wall_z(x: float, za: float, zb: float, y0: float, h: float, thick: float, color: Color) -> void:
+## 沿 z 向的墙（固定 x）。za<zb。doors 为按 z 升序的 Vector3(门中心z, 门宽, 门高)，可空。
+static func _wall_z(x: float, za: float, zb: float, y0: float, h: float, thick: float, color: Color, doors: Array = []) -> void:
 	if zb - za < 0.05:
 		return
-	_box(x, y0 + h * 0.5, (za + zb) * 0.5, thick, h, zb - za, color, true)
+	var cursor: float = za
+	for door_v in doors:
+		var door: Vector3 = door_v
+		var dz0: float = door.x - door.y * 0.5
+		var dz1: float = door.x + door.y * 0.5
+		if dz0 > cursor + 0.01:
+			_box(x, y0 + h * 0.5, (cursor + dz0) * 0.5, thick, h, dz0 - cursor, color, true)
+		_box(x, y0 + (door.z + h) * 0.5, door.x, thick, h - door.z, door.y, color, true) # 门楣
+		_box(x, y0 + door.z * 0.5, dz0 + 0.035, thick + 0.07, door.z, 0.07, C_FRAME)
+		_box(x, y0 + door.z * 0.5, dz1 - 0.035, thick + 0.07, door.z, 0.07, C_FRAME)
+		cursor = maxf(cursor, dz1)
+	if zb > cursor + 0.01:
+		_box(x, y0 + h * 0.5, (cursor + zb) * 0.5, thick, h, zb - cursor, color, true)
 
 static func _hash01(n: int) -> float:
 	var v: float = sin(float(n) * 12.9898) * 43758.5453
@@ -1034,7 +1076,13 @@ static func _flush_furniture() -> void:
 			mmi = MultiMeshInstance3D.new()
 			mmi.name = "Furniture_" + str(batch_key).replace("|", "_")
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			mmi.custom_aabb = _furn_bounds[batch_key]
+			# CR-02：visibility_range 按节点原点计距，原点必须放在该栋中心（此前在世界原点，
+			# 远建筑家具整批被剔除）；实例变换与 custom_aabb 相应改相对坐标。
+			var bounds: AABB = _furn_bounds[batch_key]
+			var center := Vector3(bounds.position.x + bounds.size.x * 0.5, 0.0,
+				bounds.position.z + bounds.size.z * 0.5)
+			mmi.position = center
+			mmi.custom_aabb = AABB(bounds.position - center, bounds.size)
 			# 室内家具 150m 外不可见（隔窗也看不清），整批剔除省顶点
 			mmi.visibility_range_end = 150.0
 			mmi.visibility_range_end_margin = 20.0
@@ -1045,7 +1093,9 @@ static func _flush_furniture() -> void:
 		mm.mesh = _furn_meshes[model_key]
 		mm.instance_count = transforms.size()
 		for i in transforms.size():
-			mm.set_instance_transform(i, transforms[i])
+			var rel: Transform3D = transforms[i]
+			rel.origin -= mmi.position
+			mm.set_instance_transform(i, rel)
 		mmi.multimesh = mm
 		counts.append("%s=%d" % [model_key, transforms.size()])
 	if not counts.is_empty():

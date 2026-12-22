@@ -10,11 +10,12 @@ var _settings: GameSettings
 var _accum := 0.0
 var _frame_ms: Array[float] = []
 
-func _ready() -> void:
+# CR-20 UI 在 _init 建(与其余面板一致),bind 在 add_child 前后调用都安全
+func _init() -> void:
 	layer = 10
 	var panel := PanelContainer.new()
-	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	panel.position = Vector2(-308, 140) # 避开右上设置/地图按钮
+	panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	panel.position = Vector2(196, 64) # CR-07 移至小地图右侧/位置名下方,避开右上对话按钮与设置/地图钮
 	panel.size = Vector2(296, 0)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0, 0, 0, 0.45)
@@ -38,10 +39,13 @@ func _ready() -> void:
 func bind(player: Node3D, settings: GameSettings) -> void:
 	_player = player
 	_settings = settings
-	visible = settings.perf_overlay
+	_frame_ms.clear() # CR-20 bind/重开清旧样本
+	visible = settings.perf_overlay if settings != null else false # CR-20 settings 判空
 
 func toggle() -> void:
 	visible = not visible
+	_frame_ms.clear() # CR-20 显示时清样本,不混入隐藏前旧帧
+	_accum = 0.0
 	if _settings != null:
 		_settings.perf_overlay = visible
 		_settings.save_settings()
@@ -52,6 +56,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	if not visible:
+		if not _frame_ms.is_empty():
+			_frame_ms.clear() # CR-20 隐藏期间不采样且清样本
 		return
 	_frame_ms.append(delta * 1000.0)
 	if _frame_ms.size() > 300:

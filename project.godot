@@ -16,6 +16,7 @@ config/description="曹县高级技工学校校园自由探索（程序化建模
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.4", "GL Compatibility")
 config/icon="res://icon.svg"
+config/quit_on_go_back=false
 run/max_fps=60
 
 [autoload]

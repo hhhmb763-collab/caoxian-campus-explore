@@ -1,0 +1,280 @@
+name: Build Android APK
+
+# 曹县校园探索 — Godot 4.5.1 + Gradle 云端构建（M5 定版）
+# 缓存策略（用户要求提升构建速度）：Godot 引擎+导出模板、Android SDK/NDK、
+# Gradle 依赖/构建缓存、工程导入缓存均用 actions/cache，key 按工具版本+
+# 配置哈希；首次构建下载工具较慢，后续命中缓存跳过下载与大部分编译。
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号覆盖（留空用 export_presets.cfg 的 version/name）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-android-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GODOT_VERSION: "4.5.1"
+  GODOT_RELEASE: "4.5.1-stable"
+  ANDROID_PLATFORM: "35"
+  ANDROID_BUILD_TOOLS: "35.0.0"
+  ANDROID_NDK: "28.1.13356709"
+  ANDROID_CMAKE: "3.10.2.4988404"
+  PACKAGE_NAME: "io.github.hhhmb763.caoxiancampus"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Determine version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="$(grep -E '^version/name=' export_presets.cfg | head -1 | cut -d'"' -f2)"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::版本号格式非法: $VERSION"; exit 1
+          fi
+          IFS=. read -r MA MI PA <<< "$VERSION"
+          CODE=$((MA * 10000 + MI * 100 + PA))
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "构建版本 $VERSION (versionCode $CODE)"
+
+      - name: Cache Godot engine and export templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot
+            ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
+          key: godot-${{ env.GODOT_RELEASE }}-linux-templates-v1
+
+      - name: Download Godot and templates (cache miss)
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}"
+          mkdir -p ~/godot /tmp/godot-dl
+          curl -fL --retry 3 -o /tmp/godot-dl/godot.zip \
+            "$BASE/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+          curl -fL --retry 3 -o /tmp/godot-dl/templates.tpz \
+            "$BASE/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+          unzip -q /tmp/godot-dl/godot.zip -d ~/godot
+          chmod +x ~/godot/Godot_v${GODOT_RELEASE}_linux.x86_64
+          TPL="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$TPL" /tmp/godot-dl/tpl
+          unzip -q /tmp/godot-dl/templates.tpz -d /tmp/godot-dl/tpl
+          cp -r /tmp/godot-dl/tpl/templates/* "$TPL/"
+          ls "$TPL" | head
+
+      - name: Cache Android SDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/android-sdk
+          key: android-sdk-p${{ env.ANDROID_PLATFORM }}-bt${{ env.ANDROID_BUILD_TOOLS }}-ndk${{ env.ANDROID_NDK }}-cmake${{ env.ANDROID_CMAKE }}-v1
+
+      - name: Install Android SDK (cache miss)
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$HOME/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -fL --retry 3 -o /tmp/cmdtools.zip \
+            "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+          unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools
+          mv /tmp/cmdtools/cmdline-tools "$SDK/cmdline-tools/latest"
+          export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
+            "platform-tools" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "platforms;android-${ANDROID_PLATFORM}" \
+            "cmake;${ANDROID_CMAKE}" \
+            "ndk;${ANDROID_NDK}"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-godot-${{ env.GODOT_VERSION }}-${{ hashFiles('export_presets.cfg', 'project.godot') }}
+          restore-keys: |
+            gradle-godot-${{ env.GODOT_VERSION }}-
+
+      - name: Cache Godot import
+        uses: actions/cache@v4
+        with:
+          path: .godot/imported
+          key: godot-import-${{ env.GODOT_VERSION }}-${{ hashFiles('assets/**', 'icon.svg') }}
+          restore-keys: |
+            godot-import-${{ env.GODOT_VERSION }}-
+
+      - name: Prepare keystore and log config
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          LOG_CENTER_KEY: ${{ secrets.LOG_CENTER_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ANDROID_KEYSTORE_BASE64}" ]]; then
+            echo "::error::缺少签名 Secrets，拒绝构建（不允许临时签名）"; exit 1
+          fi
+          if [[ -z "${LOG_CENTER_KEY}" ]]; then
+            echo "::error::缺少 LOG_CENTER_KEY Secret，日志上传将断链，拒绝构建"; exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf %s "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/release.keystore"
+          chmod 600 "$RUNNER_TEMP/signing/release.keystore"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/signing/debug.keystore" \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+          {
+            echo "[log_center]"
+            printf 'api_key="%s"\n' "$LOG_CENTER_KEY"
+            printf 'app_version="%s"\n' "${{ steps.ver.outputs.version }}"
+          } > log_config.cfg
+          echo "keystore 与 log_config.cfg 已准备"
+
+      - name: Import project and write editor settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT="$HOME/godot/Godot_v${GODOT_RELEASE}_linux.x86_64"
+          "$GODOT" --version
+          "$GODOT" --headless --path . --import
+          mkdir -p ~/.config/godot
+          cat > ~/.config/godot/editor_settings-4.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$HOME/android-sdk"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$RUNNER_TEMP/signing/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+          sed -i "s|^version/name=.*|version/name=\"${{ steps.ver.outputs.version }}\"|" export_presets.cfg
+          sed -i "s|^version/code=.*|version/code=${{ steps.ver.outputs.code }}|" export_presets.cfg
+
+      - name: Export APK (Gradle)
+        shell: bash
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ runner.temp }}/signing/release.keystore
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="$HOME/android-sdk" ANDROID_SDK_ROOT="$HOME/android-sdk"
+          GODOT="$HOME/godot/Godot_v${GODOT_RELEASE}_linux.x86_64"
+          mkdir -p build
+          "$GODOT" --headless --path . --install-android-build-template \
+            --export-release "Android" "build/CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64.apk"
+          ls -lh build/
+
+      - name: Verify APK (assertions)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="build/CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64.apk"
+          BT="$HOME/android-sdk/build-tools/${ANDROID_BUILD_TOOLS}"
+          NDK="$HOME/android-sdk/ndk/${ANDROID_NDK}"
+          test -f "$APK"
+          "$BT/apksigner" verify --verbose "$APK"
+          BADGING="$("$BT/aapt2" dump badging "$APK")"
+          echo "$BADGING" | head -5
+          echo "$BADGING" | grep -q "package: name='${PACKAGE_NAME}'" || { echo "::error::包名不符"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='${{ steps.ver.outputs.version }}'" || { echo "::error::版本不符"; exit 1; }
+          echo "$BADGING" | grep -q "sdkVersion:'31'" || { echo "::error::minSdk 不是 31"; exit 1; }
+          echo "$BADGING" | grep -q "targetSdkVersion:'35'" || { echo "::error::targetSdk 不是 35"; exit 1; }
+          echo "$BADGING" | grep -q "native-code: 'arm64-v8a'" || { echo "::error::不是仅 arm64-v8a"; exit 1; }
+          "$BT/aapt2" dump permissions "$APK" | grep -q "android.permission.INTERNET" \
+            || { echo "::error::缺 INTERNET 权限"; exit 1; }
+          unzip -l "$APK" > /tmp/apk-list.txt
+          grep -q "log_config.cfg" /tmp/apk-list.txt || { echo "::error::log_config.cfg 未入包"; exit 1; }
+          if grep -qE "docs/m[0-9]_.*\.png" /tmp/apk-list.txt; then
+            echo "::error::docs 截图被打入 APK"; exit 1
+          fi
+          mkdir -p /tmp/apk-so && unzip -qo "$APK" "lib/*" -d /tmp/apk-so || true
+          OBJDUMP="$(find "$NDK" -name llvm-objdump -path "*linux-x86_64*" | head -1)"
+          FAIL=0
+          for so in $(find /tmp/apk-so -name "*.so"); do
+            echo "== $so"
+            "$OBJDUMP" -p "$so" | grep LOAD
+            if "$OBJDUMP" -p "$so" | grep LOAD | grep -qvE "align 2\*\*(1[4-9]|[2-9][0-9])"; then
+              echo "::error::$so ELF LOAD 对齐不足 16KB"; FAIL=1
+            fi
+          done
+          [ "$FAIL" = 0 ] || exit 1
+          "$BT/zipalign" -c -P 16 -v 4 "$APK" | tail -3
+          (cd build && sha256sum *.apk | tee SHA256SUMS)
+          ls -lh "$APK"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64
+          path: |
+            build/*.apk
+            build/SHA256SUMS
+          retention-days: 30
+
+      - name: Publish Release (tag only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.version }}"
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[?v?" v "\\]?" {found=1; next}
+            found && /^## / {exit}
+            found {print}
+          ' CHANGELOG.md > /tmp/release-notes.md
+          if [[ ! -s /tmp/release-notes.md ]]; then
+            echo "曹县校园探索 v$VERSION" > /tmp/release-notes.md
+          fi
+          {
+            echo ""
+            echo "---"
+            echo "APK：arm64-v8a，Android 12+（minSdk 31 / targetSdk 35），骁龙/天玑适配，Compatibility GLES3。"
+            echo "SHA256 见 SHA256SUMS。真机表现待验证。"
+          } >> /tmp/release-notes.md
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" build/*.apk build/SHA256SUMS --clobber
+          else
+            gh release create "v$VERSION" build/*.apk build/SHA256SUMS \
+              --title "曹县校园探索 v$VERSION" --notes-file /tmp/release-notes.md
+          fi

@@ -27,6 +27,7 @@ const TOUCH_SENSITIVITY := 0.005
 
 var flying: bool = false
 var camera: Camera3D
+var input_enabled: bool = true ## CR-05 模态(设置/地图)打开时由集成方关,键盘/触屏/摇杆全查此开关
 
 var _joystick: VirtualJoystick
 var _spawn_pos: Vector3 = Vector3.ZERO
@@ -63,8 +64,8 @@ func _init() -> void:
 func _ready() -> void:
 	camera.make_current()
 
-## 设置出生点与初始朝向。spawn_pos 为脚底位置（地面 y≈0）；
-## yaw_deg：0 朝北(-Z)，90 朝东(+X)，180 朝南，-90/270 朝西。
+## 设置出生点与初始朝向(仅开局调用;CR-22 传送走 teleport 不改重生点)。
+## spawn_pos 为脚底位置（地面 y≈0）；yaw_deg：0 朝北(-Z)，90 朝东，180 朝南。
 func setup(spawn_pos: Vector3, yaw_deg: float) -> void:
 	_spawn_pos = spawn_pos
 	_spawn_yaw_deg = yaw_deg
@@ -72,12 +73,40 @@ func setup(spawn_pos: Vector3, yaw_deg: float) -> void:
 	if is_inside_tree():
 		camera.make_current()
 
+## CR-22 传送:只移位置/朝向,不改出生点(掉出世界仍回开局出生点)。
+func teleport(pos: Vector3, yaw_deg: float) -> void:
+	global_position = pos
+	velocity = Vector3.ZERO
+	_clear_input_state()
+	set_yaw_deg(yaw_deg)
+	_pitch = 0.0
+	_apply_rotation()
+	if is_inside_tree():
+		reset_physics_interpolation()
+
+## CR-08 统一朝向入口:同步内部 _yaw 与节点旋转,禁止外部直写 rotation.y。
+func set_yaw_deg(yaw_deg: float) -> void:
+	_yaw = deg_to_rad(yaw_deg)
+	_apply_rotation()
+
+func yaw_deg() -> float:
+	return rad_to_deg(_yaw)
+
+## CR-05 模态开关:关时释放全部按住状态,键盘轮询/事件/摇杆一并失效。
+func set_input_enabled(enabled: bool) -> void:
+	input_enabled = enabled
+	if not enabled:
+		release_input_state()
+
 func set_joystick(j: VirtualJoystick) -> void:
 	_joystick = j
 
 ## 切换飞行/步行，返回切换后的状态。飞行时无重力，可升降；
 ## 切回步行时从当前高度自然下落。
-func toggle_fly() -> bool:
+## force=true 供集成方内部强制切换(驾驶互斥/传送落地),绕过模态开关。
+func toggle_fly(force: bool = false) -> bool:
+	if not input_enabled and not force:
+		return flying
 	flying = not flying
 	if flying:
 		motion_mode = MOTION_MODE_FLOATING
@@ -92,6 +121,8 @@ func toggle_fly() -> bool:
 
 ## 跳跃按钮：步行时跳跃（带 0.15s 输入缓冲）；飞行时向上窜升一下。
 func press_jump() -> void:
+	if not input_enabled:
+		return
 	if flying:
 		velocity.y = maxf(velocity.y, FLY_SPEED * 0.4)
 	else:
@@ -99,12 +130,27 @@ func press_jump() -> void:
 
 ## 飞行升降按钮：dir=+1 上升、-1 下降，pressed 为按下/松开。
 func set_vertical(dir: float, pressed: bool) -> void:
+	if not input_enabled and pressed:
+		return # 松开(pressed=false)永远放行,防升降卡住
 	if dir > 0.0:
 		_btn_up = pressed
 	elif dir < 0.0:
 		_btn_down = pressed
 
+func _clear_input_state() -> void:
+	_btn_up = false
+	_btn_down = false
+	_jump_buffer = 0.0
+	_coyote = 0.0
+	release_input_state()
+
 func _respawn() -> void:
+	# CR-22 重生清全部输入/运动状态:升降/跳跃缓冲/coyote/飞行
+	if flying:
+		flying = false
+		motion_mode = MOTION_MODE_GROUNDED
+		fly_changed.emit(false)
+	_clear_input_state()
 	global_position = _spawn_pos
 	velocity = Vector3.ZERO
 	# 传送/重生是瞬移：重置物理插值，避免一帧拉丝（官方 Node 文档建议）
@@ -136,6 +182,8 @@ func _notification(what: int) -> void:
 		release_input_state()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not input_enabled:
+		return # CR-05 模态打开时 F/空格/鼠标/触摸转视角全挡
 	if event is InputEventKey:
 		var key := event as InputEventKey
 		if key.pressed and not key.echo:
@@ -175,20 +223,24 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(delta: float) -> void:
 	# ---- 输入方向：x 右正、y 前正，长度 ≤1（保留摇杆模拟量） ----
 	var move := Vector2.ZERO
-	if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
-		move.y += 1.0
-	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
-		move.y -= 1.0
-	if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
-		move.x += 1.0
-	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
-		move.x -= 1.0
-	if _joystick != null:
-		move.x += _joystick.value.x
-		move.y += -_joystick.value.y # 摇杆 y 向下为正，前推为负
+	# CR-05 模态打开时键盘+摇杆都不产生移动(重力/贴地仍照常结算)
+	if input_enabled:
+		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
+			move.y += 1.0
+		if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
+			move.y -= 1.0
+		if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
+			move.x += 1.0
+		if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
+			move.x -= 1.0
+		if _joystick != null:
+			move.x += _joystick.value.x
+			move.y += -_joystick.value.y # 摇杆 y 向下为正，前推为负
 	if move.length() > 1.0:
 		move = move.normalized()
-	var sprint: bool = Input.is_physical_key_pressed(KEY_SHIFT)
+	# CR-18 疾跑:Shift 或触屏摇杆推满(>0.92)自动疾跑
+	var sprint: bool = input_enabled and (Input.is_physical_key_pressed(KEY_SHIFT) \
+			or (_joystick != null and _joystick.value.length() > 0.92))
 
 	# 朝向的水平前后/左右（飞行也保持水平移动，高度由升降控制）
 	var forward := Vector3(sin(_yaw), 0, -cos(_yaw))
@@ -208,12 +260,12 @@ func _physics_process(delta: float) -> void:
 
 	if flying:
 		var v_in: float = 0.0
-		if _btn_up or Input.is_physical_key_pressed(KEY_SPACE) \
-				or Input.is_physical_key_pressed(KEY_E):
+		if input_enabled and (_btn_up or Input.is_physical_key_pressed(KEY_SPACE) \
+				or Input.is_physical_key_pressed(KEY_E)):
 			v_in += 1.0
-		if _btn_down or Input.is_physical_key_pressed(KEY_CTRL) \
+		if input_enabled and (_btn_down or Input.is_physical_key_pressed(KEY_CTRL) \
 				or Input.is_physical_key_pressed(KEY_C) \
-				or Input.is_physical_key_pressed(KEY_Q):
+				or Input.is_physical_key_pressed(KEY_Q)):
 			v_in -= 1.0
 		var target_y: float = v_in * speed * FLY_VERTICAL_RATIO
 		velocity.y = lerpf(velocity.y, target_y, 1.0 - exp(-8.0 * delta))

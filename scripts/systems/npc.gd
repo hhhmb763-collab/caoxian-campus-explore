@@ -196,9 +196,33 @@ func resume_walk() -> void:
 	_paused = false
 	_face_target = Vector3.INF
 
+## CR-34 显隐统一入口:隐藏停 AnimationPlayer(独立于脚本 _process 运行),
+## 显示恢复当前动画。集成方按画质档位调此函数,不要只改 visible/set_process。
+func set_active(active: bool) -> void:
+	visible = active
+	set_process(active)
+	if _anim_player != null:
+		if active:
+			_anim_player.process_mode = Node.PROCESS_MODE_INHERIT
+			var anim := _cur_anim if not _cur_anim.is_empty() else "walk"
+			_cur_anim = ""
+			_play_anim(anim)
+		else:
+			_anim_player.stop()
+			_anim_player.process_mode = Node.PROCESS_MODE_DISABLED
+
+func _notification(what: int) -> void:
+	# CR-34 兜底:外部直接改 visible 时也停/恢复动画
+	if what == NOTIFICATION_VISIBILITY_CHANGED and _anim_player != null:
+		if visible:
+			_anim_player.process_mode = Node.PROCESS_MODE_INHERIT
+		else:
+			_anim_player.stop()
+			_anim_player.process_mode = Node.PROCESS_MODE_DISABLED
+
 func _process(delta: float) -> void:
-	if not _built:
-		return
+	if not _built or not visible:
+		return # CR-34 隐藏不更新行走/姿态
 	if _paused:
 		if _face_target != Vector3.INF:
 			var d := _face_target - position

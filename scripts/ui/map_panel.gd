@@ -10,6 +10,7 @@ extends CanvasLayer
 
 signal teleport_requested(target_name: String, pos: Vector3, yaw_deg: float)
 signal navigate_requested(target_name: String, pos: Vector3)
+signal opened ## CR-05 模态互斥:集成方收到后关设置面板
 
 const CAMPUS_W := 427.0
 const CAMPUS_D := 326.0
@@ -27,8 +28,6 @@ var _menu_title: Label
 var _entries: Array = [] # [{name,kind,type,x,z,w,d,teleport_pos,teleport_yaw,nav_pos}]
 var _selected: Dictionary = {}
 var _refresh_acc := 0.0
-var _last_tap_msec := 0
-var _last_tap_pos := Vector2(-9999, -9999)
 
 func _init() -> void:
 	layer = 25
@@ -57,6 +56,11 @@ func toggle_map() -> void:
 	else:
 		_open_map()
 
+## CR-05/06 外部关闭(模态互斥/安卓返回键)
+func close_map() -> void:
+	if _open:
+		_close()
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var k := event as InputEventKey
@@ -81,7 +85,7 @@ func _process(delta: float) -> void:
 
 func _open_map() -> void:
 	_open = true
-	_last_tap_msec = 0 # 防双发去重不跨开关地图生效
+	opened.emit() # CR-05 通知集成方关设置,地图不叠设置
 	_rebuild_entries()
 	_selected = {}
 	_menu.visible = false
@@ -93,7 +97,6 @@ func _open_map() -> void:
 
 func _close() -> void:
 	_open = false
-	_last_tap_msec = 0
 	_selected = {}
 	_menu.visible = false
 	_overlay.visible = false
@@ -176,12 +179,7 @@ func _rebuild_entries() -> void:
 # ---------------------------------------------------------------- 点击/菜单
 
 func _on_canvas_clicked(world: Vector2, local: Vector2) -> void:
-	# 触摸模拟鼠标时可能双发：0.3s 内同位置只处理一次
-	var now := Time.get_ticks_msec()
-	if now - _last_tap_msec < 300 and local.distance_to(_last_tap_pos) < 24.0:
-		return
-	_last_tap_msec = now
-	_last_tap_pos = local
+	# CR-19 去重改 device 判断(见 MapCanvas._gui_input 忽略模拟鼠标),不再用时间窗
 	var hit := _hit_test(world)
 	if hit.is_empty():
 		_selected = {}
@@ -437,6 +435,8 @@ class MapCanvas:
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
+			if mb.device == InputEvent.DEVICE_ID_EMULATION:
+				return # CR-19 触摸模拟鼠标忽略,只走触摸分支防双发
 			if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 				clicked.emit(_to_world(mb.position), mb.position)
 				accept_event()

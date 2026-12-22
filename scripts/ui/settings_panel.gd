@@ -16,6 +16,7 @@ signal perf_overlay_toggled(on: bool)
 signal weather_changed(name: String) # sunny/cloudy/rain/snow/storm
 signal log_reporting_toggled(on: bool) # 错误日志自动上报开关（默认开）
 signal log_upload_requested # 玩家点「上传日志/反馈问题」
+signal opened ## CR-05 模态互斥:集成方收到后关地图
 
 const WEATHER_KEYS: Array[String] = ["sunny", "cloudy", "rain", "snow", "storm"]
 const WEATHER_NAMES: Array[String] = ["大晴天", "多云", "雨天", "下雪", "打雷"]
@@ -76,8 +77,13 @@ func _ready() -> void:
 func toggle_panel() -> void:
 	_root.visible = not _root.visible
 	if _root.visible:
+		opened.emit() # CR-05 通知集成方关地图
 		_hint_label.text = GameSettings.refresh_rate_hint()
 		_refresh_log_section()
+
+## CR-05/06 外部关闭(模态互斥/安卓返回键)
+func close_panel() -> void:
+	_root.visible = false
 
 func is_open() -> bool:
 	return _root.visible
@@ -193,17 +199,26 @@ func _refresh_log_section() -> void:
 		return
 	_log_check.disabled = false
 	_log_upload_btn.disabled = false
-	_log_check.set_pressed_no_signal(bool(lc.call("is_error_reporting_enabled")))
+	var reporting := bool(lc.call("is_error_reporting_enabled"))
+	_log_check.set_pressed_no_signal(reporting)
 	var pending: int = int(lc.call("pending_count"))
-	_log_status.text = "待上传 %d 条（无网自动缓存补传）" % pending if pending > 0 else "无待上传日志"
+	if pending > 0:
+		_log_status.text = "待上传 %d 条（无网自动缓存补传，手动上传会一并发送）" % pending
+	elif reporting:
+		_log_status.text = "无待上传日志"
+	else:
+		_log_status.text = "自动上报已关闭，无待上传日志"
 
 func _on_log_reporting_toggled(on: bool) -> void:
 	if _refreshing:
 		return
 	var lc := _log_center()
 	if lc != null:
-		lc.call("set_error_reporting", on)
+		lc.call("set_error_reporting", on) # 关闭时 LogCenter 会清除待传队列（CR-15）
 	log_reporting_toggled.emit(on)
+	_refresh_log_section()
+	_log_status.text = "已开启自动上报（默认开启，含每次启动日志）" if on \
+		else "已关闭自动上报，待传队列已清除"
 
 func _on_log_upload_pressed() -> void:
 	log_upload_requested.emit()
@@ -211,14 +226,14 @@ func _on_log_upload_pressed() -> void:
 	if lc == null:
 		_log_status.text = "此版本未配置日志上报"
 		return
-	_log_status.text = "正在上传…"
+	# CR-15：手动上传会整队发送，先明示待传条数（含本次反馈条目）
+	var pending: int = int(lc.call("pending_count"))
+	_log_status.text = "正在上传…将一并发送待传日志共 %d 条（含本次反馈）" % (pending + 1)
 	lc.call("upload_feedback")
 
-func _on_log_upload_finished(success: bool, detail: String) -> void:
+func _on_log_upload_finished(_success: bool, detail: String) -> void:
+	_refresh_log_section() # 成功/失败都刷新待传条数，再显示本次结论
 	_log_status.text = detail
-	if success:
-		_refresh_log_section()
-		_log_status.text = detail
 
 # ---------- 界面构建 ----------
 
@@ -408,10 +423,10 @@ func _build_panel() -> void:
 	content.add_child(_perf_check)
 	content.add_child(_make_separator())
 
-	# 5. 日志与反馈：错误自动上报开关（默认开）+ 手动上传
+	# 5. 日志与反馈：自动上报开关（默认开，含启动日志）+ 手动上传
 	content.add_child(_make_section("日志与反馈"))
 	_log_check = CheckButton.new()
-	_log_check.text = "错误日志自动上报"
+	_log_check.text = "自动上报日志（默认开启）"
 	_log_check.focus_mode = Control.FOCUS_NONE
 	_log_check.custom_minimum_size = Vector2(0, 56)
 	_log_check.add_theme_font_override("font", WB.system_font())
@@ -433,7 +448,8 @@ func _build_panel() -> void:
 	_log_status = _make_label("", 16, Color(1, 1, 1, 0.7))
 	_log_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	content.add_child(_log_status)
-	var privacy_note := _make_label("仅上报错误信息与设备型号/系统/游戏版本/玩家坐标等排障数据，不含账号等隐私", 16, Color(1, 1, 1, 0.7))
+	# CR-15：如实描述上报内容——默认开、启动日志、持久安装 ID 哈希、设备型号、关开关清队列
+	var privacy_note := _make_label("开启时（默认开启）每次启动会发送一条启动日志，错误/警告也会自动上报；每条包含持久安装 ID 的哈希（跨会话可关联同一安装，卸载重装后变化）、设备型号、系统与游戏版本、时间，手动反馈另附玩家坐标、画质/帧率/天气等排障数据。不含账号、手机号等信息。关闭开关会清除尚未发送的日志队列；手动上传会一并发送队列中待传的日志。", 16, Color(1, 1, 1, 0.7))
 	privacy_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	content.add_child(privacy_note)
 

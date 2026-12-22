@@ -5,3 +5,8 @@ build/
 *.keystore
 .tools/
 log_config.cfg
+*.jks
+*.p12
+*.pem
+.env
+android/

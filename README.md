@@ -2,6 +2,10 @@
 
 按真实比例还原的曹县高级技工学校安卓探索游戏。先用 Godot 4 开发，后续可能转型 UE4，因此校园布局做成引擎无关的数据表，生成逻辑与数据分离。
 
+## 下载安装
+
+到 [Releases](https://github.com/hhhmb763-collab/caoxian-campus-explore/releases) 下载最新 `CaoxianCampus-v<版本>-arm64.apk` 安装。要求 Android 12+、arm64（骁龙/天玑均可）。操作：左摇杆移动、右半屏拖动视角，按钮飞行/跳跃/地图传送/生成小电车/设置（帧率、画质、天气、FPS 悬浮窗）。
+
 ## 当前进度（分步推进）
 
 ![M2 俯瞰](docs/m2_overview.png)
@@ -9,8 +13,8 @@
 - ✅ M1 素材核对 + 真实尺寸：校园约 427×326m（占地 200 余亩），游戏按 427×326m、1 单位 = 1 米建，不压缩地图
 - ✅ M2 公开仓库 + 引擎无关校园数据表 + Godot 工程骨架：数据驱动生成建筑/道路/操场/广场
 - ✅ M3 玩家控制（步行/疾跑/跳跃/飞行/触屏摇杆）+ 建筑可进入（门洞/楼梯/教室宿舍食堂室内）+ 设置页（帧率五档/画质自定义/天气五档/FPS 悬浮窗）+ 小电车载具 + NPC 路人（原 M4 提前集成）
-- ⏳ M4 细节（校门塔楼/红石碑、看台五环墙、主楼顶红字、路灯等；树木已用 Kenney CC0 模型集成）
-- ⏳ M5 云端构建工作流 + Release APK
+- ✅ M4 精细化全校推广 + 官方文档审计修复 + Kenney 家具/角色模型 + 日志上传
+- ✅ M5 云端构建工作流（缓存构建工具）+ Release APK
 
 v0.1.0 先按已有卫星图与视频素材交付可玩版，后续按实景照片继续迭代校准细节。
 
@@ -45,11 +49,11 @@ scripts/world/main.gd       环境光照 + 相机（M3 起为玩家控制）
 - **目标设备**：一加 Ace 5（PKG110，Android 17，arm64）为真机基准；适配范围为**骁龙 + 天玑芯片、Android 12~17**。
 - **CPU 架构**：APK 只构建 **arm64-v8a**（现代手机主流，包体小、性能好）；默认不加 arm32（armeabi-v7a），如后续需要兼容老设备再评估开启。
 - **渲染器**：Godot **Compatibility（OpenGL ES 3.0）**，保证中低端 GPU 兼容，不走 Vulkan-only 路线。
-- **系统版本**：**minSdk = 31（Android 12）**，覆盖 Android 12~17；targetSdk = 36（跟随 Godot 当前稳定版导出模板默认值 android-36 + NDK 29，不手动改 37；Android 17 真机可正常运行 target 36 的 APK）。
+- **系统版本**：**minSdk = 31（Android 12）**，覆盖 Android 12~17；targetSdk = 35（Godot 4.5.1 + Gradle 构建定版，NDK r28b；Android 17 真机可正常运行 target 35 的 APK）。
 - **GPU 兼容**：Compatibility 渲染器基于 OpenGL ES 3.0，Godot 官方文档确认 Adreno 306 / Mali-T628 起支持，覆盖骁龙 Adreno 与天玑 Mali/Immortalis。
 - **16KB page size**：CI 构建后校验 APK 原生库 16KB 对齐（Android 官方要求，NDK r28+ 默认对齐）；须用 Godot ≥4.5 的导出模板（4.4 及更早模板 .so 未做 16KB 对齐，M5 构建时升级引擎版本并跑 llvm-objdump/zipalign -P 16 三条校验，不合格 CI 失败）。
 - **纹理压缩**：Compatibility 渲染器下用 ETC2（ASTC 的 High Quality 选项在 Compatibility 下禁用，切 Mobile/Vulkan 实验版时再评估）。
-- **性能分档**（设置页自由切换低/中/高/自动/自定义，自动按 GPU 推荐；自定义可逐项调渲染缩放50%~100%、阴影关/低/高、路人0~60、抗锯齿关/FXAA/MSAA2x/4x、可视距离150~600m、树木密度0%~100%、贴图质量低/中/高（mipmap bias 运行时生效）；预设档位即给这些参数赋一组值，改任一项自动切自定义；全部即时生效不重启、持久化保存；与帧率五档、FPS 悬浮窗开关同放设置页）：
+- **性能分档**（设置页自由切换低/中/高/自动/自定义，自动按 GPU 推荐；自定义可逐项调渲染缩放50%~100%、阴影关/低/高、路人0~60、抗锯齿关/MSAA2x/4x（FXAA 在 Compatibility 下不支持）、可视距离150~600m、树木密度0%~100%、贴图质量低/中/高（mipmap bias 运行时生效）；预设档位即给这些参数赋一组值，改任一项自动切自定义；全部即时生效不重启、持久化保存；与帧率五档、FPS 悬浮窗开关同放设置页）：
   - 低：渲染缩放 0.6、关阴影、NPC 12
   - 中：渲染缩放 0.8、阴影开（单级联）、NPC 25
   - 高：渲染缩放 1.0、阴影高质量、NPC 40（MSAA 2x 可选）

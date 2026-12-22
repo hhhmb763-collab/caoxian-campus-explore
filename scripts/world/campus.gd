@@ -25,6 +25,85 @@ static func buildings() -> Array:
 static func areas() -> Array:
 	return data().get("areas", [])
 
+## CR-11 供 main.gd 树木/路灯布点剔除：点是否落在建筑/场地 AABB 内（margin 为外扩边距，米），
+## 道路按路面实际范围判定（不加 margin，避免误杀路边人行道点位）。
+## pos 可传 Vector2(x,z) 或 Vector3（取 x/z）。建议树 margin=1.5、路灯 margin=0.5。
+## 用法：if Campus.is_point_blocked(spot, 1.5): continue
+static func is_point_blocked(pos: Variant, margin: float = 0.0, include_roads: bool = true) -> bool:
+	var px := 0.0
+	var pz := 0.0
+	if pos is Vector3:
+		px = (pos as Vector3).x
+		pz = (pos as Vector3).z
+	elif pos is Vector2:
+		px = (pos as Vector2).x
+		pz = (pos as Vector2).y
+	else:
+		return false
+	for b in buildings():
+		if _point_in_rect(px, pz, b, margin):
+			return true
+	for a in areas():
+		if _point_in_rect(px, pz, a, margin):
+			return true
+	if include_roads:
+		for r in data().get("roads", []):
+			if _point_in_rect(px, pz, r, 0.0):
+				return true
+	return false
+
+static func _point_in_rect(px: float, pz: float, r: Dictionary, margin: float) -> bool:
+	var cx := _f(r.get("x", 0))
+	var cz := _f(r.get("z", 0))
+	var hw := _f(r.get("w", 0)) * 0.5 + margin
+	var hd := _f(r.get("d", 0)) * 0.5 + margin
+	return absf(px - cx) <= hw and absf(pz - cz) <= hd
+
+static func _point_in_building(px: float, pz: float, margin: float = 0.0) -> bool:
+	for b in buildings():
+		if _point_in_rect(px, pz, b, margin):
+			return true
+	return false
+
+## CR-23 矩形裁剪：把地面薄板按建筑占地切分，穿楼部分不生成（道路/人行道/绿带共用）。
+## rects 元素为 [x0,z0,x1,z1]；逐栋做矩形差分（最多切成 4 块）。
+static func _clip_rects(x: float, z: float, w: float, d: float) -> Array:
+	var rects: Array = [[x - w * 0.5, z - d * 0.5, x + w * 0.5, z + d * 0.5]]
+	for b in buildings():
+		var bx0 := _f(b["x"]) - _f(b["w"]) * 0.5
+		var bx1 := _f(b["x"]) + _f(b["w"]) * 0.5
+		var bz0 := _f(b["z"]) - _f(b["d"]) * 0.5
+		var bz1 := _f(b["z"]) + _f(b["d"]) * 0.5
+		var next: Array = []
+		for r_v in rects:
+			var r: Array = r_v
+			var ix0: float = maxf(r[0], bx0)
+			var iz0: float = maxf(r[1], bz0)
+			var ix1: float = minf(r[2], bx1)
+			var iz1: float = minf(r[3], bz1)
+			if ix0 >= ix1 or iz0 >= iz1:
+				next.append(r)
+				continue
+			if r[0] < ix0:
+				next.append([r[0], r[1], ix0, r[3]])
+			if ix1 < r[2]:
+				next.append([ix1, r[1], r[2], r[3]])
+			if r[1] < iz0:
+				next.append([ix0, r[1], ix1, iz0])
+			if iz1 < r[3]:
+				next.append([ix0, iz1, ix1, r[3]])
+		rects = next
+	return rects
+
+static func _slab_clipped(x: float, z: float, w: float, d: float, top: float, color: Color, thickness: float = 0.2) -> void:
+	for r_v in _clip_rects(x, z, w, d):
+		var r: Array = r_v
+		var rw: float = r[2] - r[0]
+		var rd: float = r[3] - r[1]
+		if rw < 0.05 or rd < 0.05:
+			continue
+		slab((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5, rw, rd, top, color, false, thickness)
+
 static func col(name: String) -> Color:
 	var colors: Dictionary = data().get("colors", {})
 	return Color.html(str(colors.get(name, "#ffffff")))
@@ -76,25 +155,27 @@ static func _road(r: Dictionary) -> void:
 	var z := _f(r["z"])
 	var w := _f(r["w"])
 	var d := _f(r["d"])
-	slab(x, z, w, d, 0.14, col("road"))
+	_slab_clipped(x, z, w, d, 0.14, col("road"))
 	# 中心虚线
 	if w > d: # 东西向
 		var n := int(w / 8.0)
 		for i in n:
 			var lx := x - w * 0.5 + 4.0 + i * 8.0
-			WB.box(Vector3(lx, 0.16, z), Vector3(3.0, 0.04, 0.25), col("white"))
+			if not _point_in_building(lx, z):
+				WB.box(Vector3(lx, 0.16, z), Vector3(3.0, 0.04, 0.25), col("white"))
 	else: # 南北向
 		var n := int(d / 8.0)
 		for i in n:
 			var lz := z - d * 0.5 + 4.0 + i * 8.0
-			WB.box(Vector3(x, 0.16, lz), Vector3(0.25, 0.04, 3.0), col("white"))
+			if not _point_in_building(x, lz):
+				WB.box(Vector3(x, 0.16, lz), Vector3(0.25, 0.04, 3.0), col("white"))
 
 static func _sidewalks() -> void:
 	# 主干道人行道 + 路缘石（浅色铺装带）
 	for x in [-88.0, -76.0, 73.0, 85.0]:
-		slab(x, 0, 2.6, 320, 0.17, col("sidewalk"))
+		_slab_clipped(x, 0, 2.6, 320, 0.17, col("sidewalk"))
 	for z in [-111.0, -99.0]:
-		slab(0, z, 420, 2.6, 0.17, col("sidewalk"))
+		_slab_clipped(0, z, 420, 2.6, 0.17, col("sidewalk"))
 	# 主路口斑马线（广场南北口 + 北干道）
 	for cz2 in [-105.0, -30.0]:
 		for i in range(6):
@@ -102,7 +183,7 @@ static func _sidewalks() -> void:
 			WB.box(Vector3(74.5 + i * 1.7, 0.2, cz2), Vector3(0.9, 0.04, 8.0), col("white"))
 	# 非机动车道（主干道两侧绿带）+ 减速带（校门内）
 	for bx in [-85.2, -78.8, 75.8, 82.2]:
-		slab(bx, 0, 1.1, 300, 0.16, Color.html("#4e7d5a"), false, 0.06)
+		_slab_clipped(bx, 0, 1.1, 300, 0.16, Color.html("#4e7d5a"), 0.06)
 	for i in range(3):
 		WB.box(Vector3(-50, 0.22, 118.0 + i * 6.0), Vector3(9.0, 0.12, 0.7), col("yellow"))
 	# 教学/实训楼间绿化带（楼间硬化+草坪+灌木，参考 §1.4）
@@ -116,7 +197,7 @@ static func _sidewalks() -> void:
 				WB.sphere(Vector3(gx - 28.0 + i * 7.0, 0.55, gz + 5.2), Vector3(1.7, 1.15, 1.7),
 					Color.html("#3d8446") if i % 2 == 0 else Color.html("#2e6b34"))
 	# 北排宿舍前草坪带
-	slab(18, -118, 380, 7, 0.17, col("grass"), false, 0.1)
+	_slab_clipped(18, -118, 380, 7, 0.17, col("grass"), 0.1)
 	# 校门前斑马线
 	for i in range(7):
 		WB.box(Vector3(-62 + i * 4.0, 0.20, 146), Vector3(2.2, 0.04, 7.0), col("white"))
@@ -163,18 +244,7 @@ static func _parking(a: Dictionary) -> void:
 		for i in range(14):
 			var lx := x - w * 0.5 + 4.0 + i * 6.0
 			WB.box(Vector3(lx, 0.19, rz), Vector3(0.2, 0.04, 7.0), col("white"))
-	# 几辆车（车身+车厢）
-	var car_colors := [Color.html("#e8e8e8"), Color.html("#2b2e33"), Color.html("#8a8f96"), Color.html("#7a2020"), Color.html("#274b73")]
-	for i in range(16):
-		var row: float = -0.28 if i < 8 else 0.28
-		var cx := x - w * 0.5 + 7.0 + (i % 8) * 10.5
-		var cz := z + row * d
-		var c: Color = car_colors[i % car_colors.size()]
-		WB.box(Vector3(cx, 0.75, cz), Vector3(4.4, 0.9, 1.8), c, true)
-		WB.box(Vector3(cx - 0.2, 1.45, cz), Vector3(2.3, 0.7, 1.65), col("glass_dark"))
-		for wx in [-1.45, 1.45]:
-			for wz in [-0.82, 0.82]:
-				WB.cyl(Vector3(cx + wx, 0.34, cz + wz), Vector3(0.68, 0.24, 0.68), Color.html("#1c1e20"), false, PI / 2.0)
+	# CR-12：程序化车已删，停车场只保留 main.gd 的 Kenney 轿车，避免同车位重叠。
 	# 无障碍车位（蓝）+ 周边绿篱 + 出入口箭头
 	WB.box(Vector3(x - w * 0.5 + 7.0, 0.2, z - d * 0.5 + 4.0), Vector3(5.0, 0.04, 6.0), Color.html("#2b5fc7"))
 	for i in range(11):
@@ -341,11 +411,26 @@ static func _building(b: Dictionary) -> void:
 		for side in [-1.0, 1.0]:
 			var wz: float = cz + side * (d * 0.5 - 0.15)
 			var is_front: bool = side == s
-			# 整墙（碰撞）；首层正面中央留门洞，两段墙
+			# 整墙（碰撞）；首层正面留门洞：中央 5m，食堂/场馆另在 ±0.32w 处开 3.2m 侧门洞（CR-01）
 			if f == 0 and is_front:
-				var seg := (w - 5.0) * 0.5
-				for lr in [-1.0, 1.0]:
-					WB.box(Vector3(cx + lr * (2.5 + seg * 0.5), y0 + fh * 0.5, wz), Vector3(seg, fh, 0.3), wall, true)
+				var openings: Array = [[0.0, 5.0]]
+				if type in ["canteen", "hall"]:
+					openings = [[-w * 0.32, 3.2], [0.0, 5.0], [w * 0.32, 3.2]]
+				var cursor := -w * 0.5
+				for op_v in openings:
+					var op: Array = op_v
+					var op_x0: float = op[0] - op[1] * 0.5
+					var op_x1: float = op[0] + op[1] * 0.5
+					if op_x0 > cursor + 0.01:
+						WB.box(Vector3(cx + (cursor + op_x0) * 0.5, y0 + fh * 0.5, wz),
+							Vector3(op_x0 - cursor, fh, 0.3), wall, true)
+					# 门洞上方门楣（3.0m 以上封墙，净高 3.0m）
+					WB.box(Vector3(cx + op[0], y0 + (3.0 + fh) * 0.5, wz),
+						Vector3(op[1], fh - 3.0, 0.3), wall, true)
+					cursor = op_x1
+				if cursor < w * 0.5 - 0.01:
+					WB.box(Vector3(cx + (cursor + w * 0.5) * 0.5, y0 + fh * 0.5, wz),
+						Vector3(w * 0.5 - cursor, fh, 0.3), wall, true)
 			else:
 				WB.box(Vector3(cx, y0 + fh * 0.5, wz), Vector3(w, fh, 0.3), wall, true)
 			# 洞口窗阵列（门洞上方首层中央跳过）
@@ -353,19 +438,37 @@ static func _building(b: Dictionary) -> void:
 				var wx := cx - w * 0.5 + bay_w * (i + 0.5)
 				if f == 0 and is_front and absf(wx - cx) < 3.4:
 					continue
+				if f == 0 and is_front and type in ["canteen", "hall"] and absf(absf(wx - cx) - w * 0.32) < 2.3:
+					continue
 				WB.box(Vector3(wx, win_cy, wz + side * 0.17), Vector3(win_w, win_h, 0.1), col("glass_dark"), false, 0, "glass")
 				# 推拉窗中横档 + 窗台
 				WB.box(Vector3(wx, win_cy, wz + side * 0.23), Vector3(win_w, 0.09, 0.06), col("frame"))
 				WB.box(Vector3(wx, win_cy - win_h * 0.5 - 0.07, wz + side * 0.2), Vector3(win_w + 0.25, 0.13, 0.34), col("sidewalk"))
 				# 宿舍南阳台：挑板 + 栏板（上层，航拍小而密的阳台节奏）
 				if type == "dorm" and is_front and f > 0:
-					WB.box(Vector3(wx, y0 + 0.06, wz + side * 0.85), Vector3(2.7, 0.14, 1.5), col("sidewalk"))
-					WB.box(Vector3(wx, y0 + 0.62, wz + side * 1.55), Vector3(2.7, 1.0, 0.12), Color.html("#c4c8c2"))
+					WB.box(Vector3(wx, y0 + 0.06, wz + side * 0.85), Vector3(2.7, 0.14, 1.5), col("sidewalk"), true)
+					WB.box(Vector3(wx, y0 + 0.62, wz + side * 1.55), Vector3(2.7, 1.0, 0.12), Color.html("#c4c8c2"), true)
 					WB.box(Vector3(wx, y0 + 1.16, wz + side * 1.55), Vector3(2.7, 0.09, 0.16), col("frame"))
 			# 深蓝腰线（层间檐口条，航拍蓝边）+ 首层勒脚
 			WB.box(Vector3(cx, y0 + fh - 0.2, wz + side * 0.1), Vector3(w + 0.35, 0.4, 0.46), col("roof"))
-			if f == 0:
+			if f == 0 and not is_front:
 				WB.box(Vector3(cx, y0 + 0.32, wz + side * 0.06), Vector3(w + 0.15, 0.65, 0.4), Color.html("#8f8c82"))
+			elif f == 0 and is_front:
+				# 正面勒脚避开门洞：只做门洞两侧段（中央门洞 5m，侧门洞一并避开）
+				var skirt_open: Array = [[0.0, 5.0]]
+				if type in ["canteen", "hall"]:
+					skirt_open = [[-w * 0.32, 3.2], [0.0, 5.0], [w * 0.32, 3.2]]
+				var scursor := -w * 0.5
+				for sop_v in skirt_open:
+					var sop: Array = sop_v
+					var sop_x0: float = sop[0] - sop[1] * 0.5
+					if sop_x0 > scursor + 0.01:
+						WB.box(Vector3(cx + (scursor + sop_x0) * 0.5, y0 + 0.32, wz + side * 0.06),
+							Vector3(sop_x0 - scursor, 0.65, 0.4), Color.html("#8f8c82"))
+					scursor = sop[0] + sop[1] * 0.5
+				if scursor < w * 0.5 - 0.01:
+					WB.box(Vector3(cx + (scursor + w * 0.5) * 0.5, y0 + 0.32, wz + side * 0.06),
+						Vector3(w * 0.5 - scursor, 0.65, 0.4), Color.html("#8f8c82"))
 		# 山墙（东西端）：小窗阵列，艺体/党校为竖条窗
 		for side in [-1.0, 1.0]:
 			var wx2: float = cx + side * (w * 0.5 - 0.15)
@@ -427,7 +530,7 @@ static func _building(b: Dictionary) -> void:
 			for i in range(4):
 				WB.cyl(Vector3(cx - w * 0.32 + i * (w * 0.21), ry + 0.85, cz - 5.0), Vector3(1.6, 1.1, 1.6), Color.html("#8b9094"))
 				WB.cyl(Vector3(cx - w * 0.32 + i * (w * 0.21), ry + 1.5, cz - 5.0), Vector3(1.9, 0.22, 1.9), col("roof"))
-			WB.box(Vector3(cx, ry + 0.55, cz + 6.0), Vector3(w * 0.5, 0.7, 4.0), col("glass"), false, 0, "glass")
+			WB.box(Vector3(cx, ry + 0.55, cz + 6.0), Vector3(w * 0.5, 0.7, 4.0), col("glass"), true, 0, "glass")
 		else:
 			var panel_rows := 2 if d >= 24 else 1
 			for r in panel_rows:
@@ -451,27 +554,32 @@ static func _building(b: Dictionary) -> void:
 			for f in range(1, floors):
 				if (i * 7 + f * 3) % 3 == 0:
 					WB.box(Vector3(cx - w * 0.5 + 5.0 + i * 9.0, 0.35 + f * fh + 0.55, cz + s * (d * 0.5 + 0.35)),
-						Vector3(0.95, 0.7, 0.55), Color.html("#c8cbc9"))
+						Vector3(0.95, 0.7, 0.55), Color.html("#c8cbc9"), true)
 	# 入口门厅（M4 推广）：台阶 + 雨棚 + 门廊立柱/招牌带 + 玻璃门 + 入口步道绿篱
 	var fz := cz + s * (d * 0.5)
 	var entry_w := 14.0 if type in ["canteen", "hall"] else 10.0
 	for i in range(3):
-		WB.box(Vector3(cx, 0.12 + i * 0.12, fz + s * (2.2 - i * 0.7)), Vector3(entry_w, 0.24, 1.4), Color.html("#c4c1b6"), true)
+		# 台阶视觉不带碰撞（首级 0.24m 会挡住 CharacterBody，CR-01 步行实测发现），
+		# 改用斜坡碰撞：从门前地面平滑升到门洞地面高度
+		WB.box(Vector3(cx, 0.12 + i * 0.12, fz + s * (2.2 - i * 0.7)), Vector3(entry_w, 0.24, 1.4), Color.html("#c4c1b6"), false)
+	WB.collide_box(Vector3(cx, 0.26, fz + s * 1.45), Vector3(entry_w, 0.24, 3.4), Vector3(s * deg_to_rad(9.0), 0, 0))
 	WB.box(Vector3(cx, 3.9, fz + s * 1.6), Vector3(entry_w + 1.0, 0.3, 3.6), col("roof"), true, 0, "roof")
 	# 招牌带（深蓝底，楼名牌贴于其上）+ 两侧门廊柱
-	WB.box(Vector3(cx, 4.62, fz + s * 0.28), Vector3(entry_w, 1.05, 0.3), col("roof"), false, 0, "roof")
+	WB.box(Vector3(cx, 4.62, fz + s * 0.28), Vector3(entry_w, 1.05, 0.3), col("roof"), true, 0, "roof")
 	for lr in [-1.0, 1.0]:
-		WB.box(Vector3(cx + lr * (entry_w * 0.5 - 0.3), 2.3, fz + s * 0.3), Vector3(0.55, 4.6, 0.55), col("sidewalk"))
+		WB.box(Vector3(cx + lr * (entry_w * 0.5 - 0.3), 2.3, fz + s * 0.3), Vector3(0.55, 4.6, 0.55), col("sidewalk"), true)
 		WB.cyl(Vector3(cx + lr * (entry_w * 0.5 - 0.6), 1.95, fz + s * 3.0), Vector3(0.35, 3.9, 0.35), col("frame"), true)
-	# 入口玻璃门（分格门扇）
-	for i in range(-2, 3):
-		WB.box(Vector3(cx + i * 1.05, 1.55, fz - s * 0.1), Vector3(0.95, 2.9, 0.12), col("glass_dark"), true, 0, "glass")
-		WB.box(Vector3(cx + i * 1.05, 1.55, fz + s * 0.02), Vector3(0.08, 2.9, 0.08), col("frame"))
+	# 入口玻璃门（CR-01）：推拉门开启状态，4 扇叠到门洞两侧（带碰撞），中央留 2.75m 通道
+	for dx in [-2.35, -1.85, 1.85, 2.35]:
+		WB.box(Vector3(cx + dx, 1.55, fz - s * 0.1), Vector3(0.95, 2.9, 0.12), col("glass_dark"), true, 0, "glass")
+		WB.box(Vector3(cx + dx, 1.55, fz + s * 0.02), Vector3(0.08, 2.9, 0.08), col("frame"))
 	# 食堂/艺体侧门（大流量入口，视觉门扇）
 	if type in ["canteen", "hall"]:
 		for lr in [-1.0, 1.0]:
 			WB.box(Vector3(cx + lr * w * 0.32, 1.5, fz + s * 0.12), Vector3(3.2, 3.0, 0.14), col("glass_dark"), false, 0, "glass")
-			WB.box(Vector3(cx + lr * w * 0.32, 3.25, fz + s * 0.9), Vector3(4.4, 0.22, 2.0), col("roof"), false, 0, "roof")
+			WB.box(Vector3(cx + lr * w * 0.32, 0.09, fz + s * 2.0), Vector3(4.4, 0.18, 1.6), Color.html("#c4c1b6"), false) # 侧门台阶（视觉）
+			WB.collide_box(Vector3(cx + lr * w * 0.32, 0.26, fz + s * 1.45), Vector3(4.4, 0.24, 3.4), Vector3(s * deg_to_rad(9.0), 0, 0)) # 侧门斜坡
+			WB.box(Vector3(cx + lr * w * 0.32, 3.25, fz + s * 0.9), Vector3(4.4, 0.22, 2.0), col("roof"), true, 0, "roof")
 	# 入口步道 + 两侧绿篱球（楼前硬化与绿化过渡）
 	slab(cx, fz + s * 8.5, 7.0, 12.0, 0.15, Color.html("#c9c2ae"), false, 0.1)
 	for lr in [-1.0, 1.0]:
@@ -501,8 +609,10 @@ static func _perimeter() -> void:
 	WB.box(Vector3(-hx + left_w * 0.5, 1.1, hz), Vector3(left_w, 2.2, 0.5), wall_c, true)
 	WB.box(Vector3(hx - right_w * 0.5, 1.1, hz), Vector3(right_w, 2.2, 0.5), wall_c, true)
 	for i in range(0, int(sz.x) + 1, 15):
-		WB.box(Vector3(-hx + i, 1.35, -hz), Vector3(0.8, 2.7, 0.8), wall_c)
-		WB.box(Vector3(-hx + i, 1.35, hz), Vector3(0.8, 2.7, 0.8), wall_c)
+		WB.box(Vector3(-hx + i, 1.35, -hz), Vector3(0.8, 2.7, 0.8), wall_c, true)
+		# CR-24：南围墙柱避开校门门洞（柱心距门洞边缘 <1m 不生成）
+		if absf(-hx + i - gx) > gw * 0.5 + 1.0:
+			WB.box(Vector3(-hx + i, 1.35, hz), Vector3(0.8, 2.7, 0.8), wall_c, true)
 
 static func _gate_base() -> void:
 	# M2 先放校门基座与名称牌，门楼塔/石碑细节 M4 做
@@ -522,10 +632,11 @@ static func _gate_base() -> void:
 
 static func _outside() -> void:
 	# 校外环境（卫星图）：北/东农田、西北村庄、南侧绿地与水面
-	slab(0, -260, 700, 190, -0.05, Color.html("#6fae5e"), false, 0.2)
-	slab(320, 0, 210, 520, -0.05, Color.html("#7ab568"), false, 0.2)
-	slab(-320, 60, 210, 420, -0.05, Color.html("#6fae5e"), false, 0.2)
-	slab(0, 265, 700, 150, -0.05, Color.html("#55854f"), false, 0.2)
+	# CR-25：校外大地面带碰撞且内缘伸到校园基底之下（顶面 -0.05 低于基底 0），出校门不坠落无缝隙
+	slab(0, -255, 700, 200, -0.05, Color.html("#6fae5e"), true, 0.2)
+	slab(315, 0, 220, 520, -0.05, Color.html("#7ab568"), true, 0.2)
+	slab(-315, 60, 220, 420, -0.05, Color.html("#6fae5e"), true, 0.2)
+	slab(0, 245, 700, 190, -0.05, Color.html("#55854f"), true, 0.2)
 	# 田块分隔
 	for i in range(6):
 		slab(-260 + i * 95, -260, 3, 180, 0.02, Color.html("#8a9a5b"), false, 0.08)
@@ -535,7 +646,7 @@ static func _outside() -> void:
 		for iz in range(4):
 			var hx: float = -300 + ix * 26 + ((ix * 7 + iz * 13) % 7)
 			var hz := -300 + iz * 24 + ((ix * 11 + iz * 5) % 6)
-			WB.box(Vector3(hx, 2.2, hz), Vector3(13, 4.4, 10), Color.html("#ddd6c8"))
-			WB.box_rot(Vector3(hx, 5.4, hz), Vector3(14.5, 0.35, 11.5), roof_colors[(ix + iz) % 4], Vector3(deg_to_rad(9), 0, 0))
+			WB.box(Vector3(hx, 2.2, hz), Vector3(13, 4.4, 10), Color.html("#ddd6c8"), true)
+			WB.box_rot(Vector3(hx, 5.4, hz), Vector3(14.5, 0.35, 11.5), roof_colors[(ix + iz) % 4], Vector3(deg_to_rad(9), 0, 0), true)
 	# 南侧水面
-	WB.cyl(Vector3(-140, 0.0, 300), Vector3(260, 0.15, 90), Color.html("#5b84a8"))
+	WB.cyl(Vector3(-140, 0.0, 300), Vector3(260, 0.15, 90), Color.html("#5b84a8"), true)

@@ -7,6 +7,7 @@ extends CharacterBody3D
 ## 驾驶与飞行互斥由集成方保证（驾驶中禁用飞行按钮）。HUD 按钮 M3 集成。
 
 signal driving_changed(driving: bool)
+signal spawn_failed(reason: String) ## CR-32 生成失败原因(全占/飞行中),集成方 toast
 
 const MAX_SPEED := 11.1 # 40 km/h
 const MAX_REVERSE := 3.0
@@ -15,9 +16,10 @@ const MAX_REVERSE := 3.0
 # 前后 ±0.95、左右 ±0.34、底面贴地（中心 y=半径）与车模吻合。
 const CAPSULE_RADIUS := 0.34
 const CAPSULE_HEIGHT := 1.9
-const QUERY_LIFT := 0.06 ## 生成/落点查询时胶囊底部抬离地面，避免命中地面 slab
+const QUERY_LIFT := 0.03 ## CR-32 查询胶囊底部抬离地面(减小低障碍漏检,仍不命中地面 slab)
 
 var driving: bool = false
+var input_enabled: bool = true ## CR-05 模态打开时集成方关,键盘/摇杆油门转向全查
 var _speed: float = 0.0
 var _yaw: float = 0.0
 var _player: Node3D
@@ -81,7 +83,7 @@ func _ready() -> void:
 	add_child(_collision)
 	_camera = Camera3D.new()
 	_camera.fov = 65.0
-	_camera.far = 900.0
+	_camera.far = 420.0 # CR-33 默认与画质中档一致,集成方 set_camera_far 统一读设置
 	add_child(_camera)
 	visible = false
 	# 物理回调常开：未生成时只处理排队的生成/下车请求，不做移动
@@ -128,7 +130,7 @@ func _build_model() -> void:
 	# 车灯光源
 	_headlight = SpotLight3D.new()
 	_headlight.position = Vector3(0, 1.02, -0.68)
-	_headlight.rotation_degrees = Vector3(-8, 180, 0)
+	_headlight.rotation_degrees = Vector3(-8, 0, 0) # CR-10 车头朝-Z,SpotLight 沿-Z 发光,去掉 Y180 不再朝后
 	_headlight.spot_range = 26.0
 	_headlight.spot_angle = 32.0
 	_headlight.light_energy = 2.2
@@ -140,6 +142,15 @@ var _rider: Node3D
 func set_joystick(j: VirtualJoystick) -> void:
 	_joystick = j
 
+## CR-05 模态开关:关时驾驶输入归零(车靠阻力滑停,不响应键盘/摇杆)
+func set_input_enabled(enabled: bool) -> void:
+	input_enabled = enabled
+
+## CR-33 相机可视距离统一读画质设置(与玩家相机同一数值)
+func set_camera_far(far_m: float) -> void:
+	if _camera != null:
+		_camera.far = far_m
+
 ## 在玩家身旁空地生成；已有则移至身旁。
 ## 物理独立线程（run_on_separate_thread）下 direct_space_state 只能在
 ## _physics_process 内访问，故此处只排队，下一物理 tick 真正生成。
@@ -148,6 +159,9 @@ func spawn_beside(player: Node3D) -> void:
 
 func _do_spawn_beside(player: Node3D) -> void:
 	if driving or player == null or not is_instance_valid(player):
+		return
+	if bool(player.get("flying")):
+		spawn_failed.emit("飞行中不能生成电车,请先落地") # CR-32 飞行禁止空中生成
 		return
 	var yaw: float = player.rotation.y
 	var basis_yaw := Basis(Vector3.UP, yaw)
@@ -163,7 +177,11 @@ func _do_spawn_beside(player: Node3D) -> void:
 		for dir in dirs:
 			var flat := Vector3(dir.x, 0, dir.z).normalized()
 			var pos: Vector3 = player.global_position + flat * dist
-			pos.y = player.global_position.y
+			# CR-32 落点向下射线贴地:站基座/台阶生成不再悬空坠落,无地面(校外虚空)跳过该点
+			var ground_y := _ground_y(pos, player)
+			if ground_y == INF:
+				continue
+			pos.y = ground_y
 			if _capsule_free(pos, yaw, CAPSULE_RADIUS, CAPSULE_HEIGHT,
 					true, [player]):
 				_yaw = yaw
@@ -176,8 +194,25 @@ func _do_spawn_beside(player: Node3D) -> void:
 				_collision.set_deferred("disabled", false)
 				reset_physics_interpolation() # 瞬移防插值拉丝
 				return
-	# 周围全被占：保持原状（已生成则留在原地，未生成则仍不生成），
-	# 不生成进建筑/墙体；玩家挪开后再点「电车」重试。
+	# CR-32 周围全被占:保持原状不硬塞进建筑/墙体,并发信号让集成方 toast
+	spawn_failed.emit("周围没有空地,挪开一点再点「电车」")
+
+## CR-32 向下射线找地面高度(排除电车与玩家);无命中返回 INF。
+## 从玩家脚底上方 1.5m 起射,避免命中头顶屋顶/阳台;向下 40m 覆盖基座高差。
+func _ground_y(pos: Vector3, player: Node3D) -> float:
+	var query := PhysicsRayQueryParameters3D.create(
+			Vector3(pos.x, pos.y + 1.5, pos.z), Vector3(pos.x, pos.y - 40.0, pos.z))
+	query.collision_mask = 1
+	query.collide_with_bodies = true
+	query.collide_with_areas = false
+	var exclude: Array[RID] = [get_rid()]
+	if player is CollisionObject3D:
+		exclude.append((player as CollisionObject3D).get_rid())
+	query.exclude = exclude
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	if hit.is_empty():
+		return INF
+	return float((hit["position"] as Vector3).y)
 
 ## 胶囊在 pos（脚底/车底位置）处是否无障碍。查询胶囊底部抬高 QUERY_LIFT
 ## 不命中地面；排除自身与 extra 中的碰撞体。仅可在 _physics_process 调用。
@@ -221,7 +256,12 @@ func _set_collision_enabled(node: Node, enabled: bool) -> void:
 			(child as CollisionShape3D).set_deferred("disabled", not enabled)
 
 func start_driving(player: Node3D) -> bool:
-	if driving or not _spawned:
+	# CR-31 不只靠按钮可见性:自身查距离/飞行/模态
+	if driving or not _spawned or not input_enabled:
+		return false
+	if player == null or bool(player.get("flying")):
+		return false
+	if global_position.distance_to(player.global_position) > 3.5:
 		return false
 	driving = true
 	_player = player
@@ -242,6 +282,25 @@ func stop_driving() -> void:
 	_pending_stop = true
 	_stop_player_pos = _player.global_position if _player != null else global_position
 
+## CR-31 传送前显式取消 pending 下车并立即脱离驾驶:恢复玩家可见/物理/碰撞/相机,
+## 不做下车落点放置(位置由传送决定),杜绝下一 tick 把玩家拽回电车出口的竞态。
+func detach_for_teleport() -> void:
+	_pending_stop = false
+	if not driving:
+		return
+	driving = false
+	_speed = 0.0
+	velocity = Vector3.ZERO
+	_rider.visible = false
+	if _player != null and is_instance_valid(_player):
+		_player.visible = true
+		_player.set_physics_process(true)
+		_set_collision_enabled(_player, true)
+		if _player.get("camera") != null:
+			(_player.get("camera") as Camera3D).make_current()
+		_player = null
+	driving_changed.emit(false)
+
 func _do_stop_driving() -> void:
 	driving = false
 	_speed = 0.0
@@ -254,7 +313,12 @@ func _do_stop_driving() -> void:
 				_stop_player_pos) > 3.0
 		if not teleported:
 			_player.global_position = _find_exit_pos()
-			_player.rotation.y = _yaw
+			# CR-08 走 Player.set_yaw_deg 同步内部 _yaw(电车 rotation.y=_yaw,
+			# 玩家 rotation.y=-yaw_rad,故 yaw_deg=-rad_to_deg(_yaw)),禁直写 rotation.y
+			if _player.has_method("set_yaw_deg"):
+				_player.call("set_yaw_deg", -rad_to_deg(_yaw))
+			else:
+				_player.rotation.y = _yaw
 			_player.reset_physics_interpolation()
 		_player.visible = true
 		_player.set_physics_process(true)
@@ -301,7 +365,7 @@ func _physics_process(delta: float) -> void:
 		return
 	var throttle := 0.0
 	var steer := 0.0
-	if driving:
+	if driving and input_enabled: # CR-05 模态打开时键盘 WASD 不驱动电车
 		if _joystick != null:
 			throttle = -_joystick.value.y
 			steer = _joystick.value.x
@@ -347,9 +411,28 @@ func _physics_process(delta: float) -> void:
 	var spin := _speed / 0.31 * delta
 	_wheel_f.rotation.x += spin
 	_wheel_r.rotation.x += spin
-	# 第三人称跟随相机
+	# CR-09 驾驶中每物理帧同步玩家本体到电车(碰撞已禁用):
+	# 天气/打卡/地点/对话/小地图读玩家坐标即电车坐标,不再冻结在上车点
+	if driving and _player != null and is_instance_valid(_player):
+		_player.global_position = global_position
+	# 第三人称跟随相机(CR-33 射线防穿墙:枢轴->期望机位被挡则沿射线收近)
 	if driving:
 		var cam_pos := global_position - forward * 6.5 + Vector3(0, 3.0, 0)
+		var pivot := global_position + Vector3(0, 2.2, 0)
+		var to_cam := cam_pos - pivot
+		var query := PhysicsRayQueryParameters3D.create(pivot, cam_pos)
+		query.collision_mask = 1
+		query.collide_with_bodies = true
+		query.collide_with_areas = false
+		var exclude: Array[RID] = [get_rid()]
+		if _player is CollisionObject3D:
+			exclude.append((_player as CollisionObject3D).get_rid())
+		query.exclude = exclude
+		var hit := get_world_3d().direct_space_state.intersect_ray(query)
+		if not hit.is_empty():
+			var hit_pos: Vector3 = hit["position"]
+			var dist := pivot.distance_to(hit_pos)
+			cam_pos = pivot + to_cam.normalized() * maxf(dist - 0.35, 1.2)
 		_camera.global_position = _camera.global_position.lerp(cam_pos, minf(1.0, delta * 5.0)) \
 			if _camera.global_position != Vector3.ZERO else cam_pos
 		_camera.look_at(global_position + forward * 4.0 + Vector3(0, 1.2, 0), Vector3.UP)

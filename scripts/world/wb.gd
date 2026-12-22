@@ -62,6 +62,24 @@ static func cyl(pos: Vector3, size: Vector3, color: Color, collide: bool = false
 static func sphere(pos: Vector3, size: Vector3, color: Color) -> void:
 	_add("sphere", pos, size, color, Vector3.ZERO, false)
 
+## 纯碰撞盒（无视觉实例）：伸缩门栏杆阵列、斜坡等视觉稀疏但须阻挡的构件用。
+## 须在 begin() 与 finalize() 之间调用（碰撞挂 WorldCollision）。
+static func collide_box(pos: Vector3, size: Vector3, rot: Vector3 = Vector3.ZERO) -> void:
+	if _body == null:
+		return
+	var key := "%s|%s|%s" % [snappedf(size.x, 0.01), snappedf(size.y, 0.01), snappedf(size.z, 0.01)]
+	var shape: BoxShape3D
+	if _shape_cache.has(key):
+		shape = _shape_cache[key]
+	else:
+		shape = BoxShape3D.new()
+		shape.size = size
+		_shape_cache[key] = shape
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	cs.transform = Transform3D(Basis.from_euler(rot), pos)
+	_body.add_child(cs)
+
 ## 朝向相机的楼名牌
 static func label(text: String, pos: Vector3, height_m: float, color: Color = Color.WHITE) -> void:
 	var l := Label3D.new()
