@@ -217,7 +217,7 @@ jobs:
           echo "$BADGING" | head -5
           echo "$BADGING" | grep -q "package: name='${PACKAGE_NAME}'" || { echo "::error::包名不符"; exit 1; }
           echo "$BADGING" | grep -q "versionName='${{ steps.ver.outputs.version }}'" || { echo "::error::版本不符"; exit 1; }
-          echo "$BADGING" | grep -q "sdkVersion:'31'" || { echo "::error::minSdk 不是 31"; exit 1; }
+          echo "$BADGING" | grep -q "minSdkVersion:'31'" || { echo "::error::minSdk 不是 31"; exit 1; }
           echo "$BADGING" | grep -q "targetSdkVersion:'35'" || { echo "::error::targetSdk 不是 35"; exit 1; }
           echo "$BADGING" | grep -q "native-code: 'arm64-v8a'" || { echo "::error::不是仅 arm64-v8a"; exit 1; }
           "$BT/aapt2" dump permissions "$APK" | grep -q "android.permission.INTERNET" \
