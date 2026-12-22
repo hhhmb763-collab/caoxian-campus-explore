@@ -14,7 +14,7 @@ func _ready() -> void:
 	layer = 10
 	var panel := PanelContainer.new()
 	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	panel.position = Vector2(-308, 12)
+	panel.position = Vector2(-308, 140) # 避开右上设置/地图按钮
 	panel.size = Vector2(296, 0)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0, 0, 0, 0.45)
