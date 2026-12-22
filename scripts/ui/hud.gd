@@ -232,9 +232,9 @@ func _build_labels() -> void:
 	var hint := Label.new()
 	# CR-18 文案按平台区分:触屏无 Shift,疾跑靠摇杆推满
 	if OS.has_feature("android") or OS.has_feature("ios"):
-		hint.text = "摇杆移动(推满疾跑) · 拖动屏幕右侧转视角\n点按钮跳跃 / 飞行 / 升降"
+		hint.text = "摇杆移动/驾驶(推满疾跑) · 拖动屏幕右侧转视角(骑车也可)\n点按钮跳跃 / 飞行 / 升降"
 	else:
-		hint.text = "摇杆 / WASD 移动(推满或 Shift 疾跑) · 拖动屏幕右侧转视角\n空格跳跃 · F 飞行 · Ctrl/C 下降"
+		hint.text = "摇杆 / WASD 移动驾驶(推满或 Shift 疾跑) · 拖动右侧转视角(骑车也可)\n空格跳跃 · F 飞行 · Ctrl/C 下降"
 	hint.add_theme_font_override("font", WB.system_font())
 	hint.add_theme_font_size_override("font_size", 16)
 	hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))

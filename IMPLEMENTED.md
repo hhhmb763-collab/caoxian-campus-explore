@@ -8,7 +8,7 @@
 |---|---|---|---|
 | 校园建模 427×326m 真实比例 | 数据表驱动程序化生成：14 栋建筑、广场/停车场/400m 操场/篮球场、道路、围墙、校门、校外环境 | `data/campus.json`、`scripts/world/campus.gd`、`scripts/world/wb.gd` | 已验证（截图与卫星图布局一致） |
 | 自由探索/飞行 | 步行 4.6m/s、疾跑、跳跃、飞行 22m/s 升降、触屏摇杆+右半屏拖动视角、WASD/空格/F | `scripts/player/player.gd`、`joystick.gd`、`hud.gd` | 已验证逻辑；真机手感未验证 |
-| 建筑可进入 | 门洞/走廊/楼梯（斜坡碰撞）/教室宿舍食堂场馆室内家具，室内批次不投影 | `scripts/world/interior.gd` | 已验证（室内截图）；逐栋走通未全测 |
+| 建筑可进入 | 门洞/走廊/楼梯（斜坡碰撞，v0.1.1 踏步对齐+洞口净高≥2.6m+扶手碰撞）/室内家具 | `scripts/world/interior.gd` | 物理步行逐层验证 59 项 ok、穿模 max 0.026m；真机待测 |
 | 路人 NPC | 40 人上限、红白/蓝黑校服、广场/主干道/操场巡逻、摆臂步态，数量随画质 | `scripts/systems/npc.gd`、`main.gd` | 已验证生成运行 |
 | 公开仓库/云端构建 | GitHub Actions：Godot 4.5.1+Gradle、缓存构建工具（引擎/模板/SDK/NDK/Gradle/导入）、签名 Secrets、日志密钥注入、校验断言（包名/版本/min31/target35/arm64/INTERNET/log_config 入包/16KB/zipalign）、tag 发布 Release 附 SHA256 | `.github/workflows/build-android.yml`、`export_presets.cfg` | CI 构建验证（见 Release）；真机未验证 |
 | 转 UE4 预留 | 引擎无关 JSON 数据表 + README 换算说明 | `data/campus.json`、README | 已实现 |
@@ -39,3 +39,5 @@
 
 - 路线图：跑圈计时、投篮小游戏、上下课铃声与作息表、季节切换、主楼电梯与天台、拍照存相册
 | 代码审查修复 | CR-01~CR-44 修复（阻断4/错误13/风险多数），CR-45~65 优化排期下期 | `docs/code-review.md`、`docs/code-review-fixed.md` | 步行进门 14/14、假服务器 47 断言、集成自测 20 项；真机未验证 |
+
+| v0.1.1 修复 | 楼梯穿模、电车滑动视角、120 帧上限、主角走路动画、第三人称相机枢轴 | interior/vehicle/player/settings/main | headless+自测+截图 docs/walk_anim.png；真机待测 |

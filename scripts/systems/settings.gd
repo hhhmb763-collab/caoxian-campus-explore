@@ -86,8 +86,23 @@ func save_settings() -> void:
 func set_fps(value: int) -> void:
 	if FPS_TIERS.has(value):
 		fps = value
-		Engine.max_fps = fps
+		_apply_frame_rate()
 		save_settings()
+
+## 帧率档位真正落地（120 档曾卡 60 的修复）：
+## - project.godot application/run/max_fps=120：启动时即向安卓
+##   Surface/Swappy 请求最高档（旧值 60 使系统按 60Hz 建表面，
+##   运行时再改 Engine.max_fps 也抬不回刷新率）；
+## - display/window/vsync/vsync_mode=1（Enabled）：帧率上限=屏幕
+##   刷新率，120Hz 屏可跑满 120（Disabled 在安卓无意义且撕裂，
+##   Adaptive/Mailbox 在 Compatibility 下等同 Enabled，官方文档）；
+## - swappy_mode=0（pipeline_forced_on）：Swappy 严格 honor
+##   Engine.max_fps，不自动降档（auto 模式会自行降到 30/60）；
+## - 此处每次应用都重申 max_fps + vsync，集成方在启动下一帧与
+##   应用恢复前台时再调 apply()，防系统切回 60Hz 后不恢复。
+func _apply_frame_rate() -> void:
+	Engine.max_fps = fps
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
 
 ## 按 GPU 名称推荐档位：骁龙 Adreno 7xx/8xx、天玑 Immortalis/Mali-G7x 为高；
 ## Adreno 6xx、Mali-G5x/G6x 为中；其余为低。
@@ -149,7 +164,7 @@ func set_custom_param(key: String, value: Variant, viewport: Viewport) -> void:
 	save_settings()
 
 func apply(viewport: Viewport) -> void:
-	Engine.max_fps = fps
+	_apply_frame_rate()
 	Engine.physics_ticks_per_second = 60
 	if viewport != null:
 		viewport.scaling_3d_scale = render_scale
@@ -175,14 +190,15 @@ func tree_density() -> float:
 func visibility_range() -> float:
 	return view_distance
 
-## 屏幕刷新率提示：120 档仅在 120Hz 屏 + 高性能芯片上有意义，且发热耗电更高。
-## Swappy：安卓默认 swappy_mode=auto 会自行降帧（如 60Hz 屏跑不满时降到
-## 30），45/90 档未必按档跑；严格 honor max_fps 需在 project.godot 设
-## display/window/frame_pacing/android/swappy_mode=0（pipeline_forced_on，
-## 协调者改工程设置），在此之前 UI 注明实际帧率可能低于档位。
-static func refresh_rate_hint() -> String:
+## 屏幕刷新率提示：显示检测到的刷新率 + 当前档位 + Engine.max_fps 实值，
+## 三者对不上时用户/日志一眼能看出卡在哪一层（系统 60Hz / 档位未生效）。
+static func refresh_rate_hint(current_fps: int = 0) -> String:
 	var rate := DisplayServer.screen_get_refresh_rate()
-	var swappy_note := "；安卓帧节奏(Swappy)可能自动降档，实际帧率可能低于所选档位"
+	var tier := current_fps if current_fps > 0 else Engine.max_fps
+	var head := "当前档位 %d 帧（Engine.max_fps=%d）" % [tier, Engine.max_fps]
 	if rate < 20.0 or rate > 360.0: # 无头/虚拟显示可能返回异常值
-		return "屏幕刷新率未知；90/120 档需高刷屏才有效，且更发热耗电" + swappy_note
-	return "屏幕刷新率约 %dHz；帧率档位超过刷新率无额外效果，90/120 档更发热耗电%s" % [int(round(rate)), swappy_note]
+		return head + "；屏幕刷新率未知，90/120 档需高刷屏才有效，且更发热耗电"
+	var rate_i := int(round(rate))
+	if tier > rate_i + 2:
+		return "%s；屏幕刷新率约 %dHz，档位超过刷新率无额外效果（实际被屏幕封顶），且更发热耗电" % [head, rate_i]
+	return "%s；屏幕刷新率约 %dHz，90/120 档更发热耗电" % [head, rate_i]

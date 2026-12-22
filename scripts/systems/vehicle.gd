@@ -1,7 +1,9 @@
 class_name EBike
 extends CharacterBody3D
 ## 两轮小电车（电动自行车）：程序化建模，生成在玩家身旁，靠近点「驾驶」进入，
-## 第三人称跟随视角，摇杆油门/刹车/转向，最高约 40km/h，倒车低速，倾斜转弯。
+## 第三人称跟随视角（驾驶中右半屏拖动/鼠标拖动环绕相机，松手保持、
+## 行驶中数秒后缓慢回正到车后；摇杆油门/刹车/转向多点触控互不干扰），
+## 最高约 40km/h，倒车低速，倾斜转弯。骑手为 Kenney 模型 drive 坐姿。
 ## 接口：spawn_beside(player) 生成/移至身旁；start_driving(player)/stop_driving()；
 ## set_joystick(j)；toggle_light()；signal driving_changed(bool)。
 ## 驾驶与飞行互斥由集成方保证（驾驶中禁用飞行按钮）。HUD 按钮 M3 集成。
@@ -34,6 +36,22 @@ var _spawned: bool = false
 var _collision: CollisionShape3D
 var _pending_spawn_player: Node3D ## 生成请求排队到 _physics_process 执行（物理独立线程）
 var _pending_stop: bool = false ## 下车落点检查同样排队到物理 tick
+# 驾驶环绕相机：相对车身的 yaw/pitch 偏移（弧度），拖动改、松手保持
+var _cam_yaw_off: float = 0.0
+var _cam_pitch: float = deg_to_rad(18.0) ## 相机仰角（在车后上方）
+var _cam_idle: float = 0.0 ## 距上次拖动秒数，行驶中超时缓慢回正
+var _cam_touch: int = -1
+var _cam_mouse: bool = false
+var _cam_snap: bool = true ## 上车首帧相机直达机位，不从旧位置滑过来
+var _uniform: int = 0
+var _rider_body: MeshInstance3D
+var _rider_src_mesh: Mesh
+var _rider_pack_mat: StandardMaterial3D
+const CAM_DIST := 6.5
+const CAM_PITCH_MIN := deg_to_rad(-5.0)
+const CAM_PITCH_MAX := deg_to_rad(55.0)
+const CAM_RECENTER_DELAY := 2.5
+const CAM_SENSITIVITY := 0.005
 var _stop_player_pos: Vector3 ## 请求下车时玩家位置（识别传送后下车，勿把玩家拽回）
 
 static var _box_mesh: BoxMesh
@@ -117,16 +135,18 @@ func _build_model() -> void:
 	_part(_visual, Vector3(0, 0.86, 0.3), Vector3(0.4, 0.14, 0.78), dark)
 	_part(_visual, Vector3(0, 0.98, 0.78), Vector3(0.42, 0.34, 0.4), body)
 	_part(_visual, Vector3(0, 0.72, 0.98), Vector3(0.24, 0.1, 0.05), Color.html("#d92b2b"))
-	# 骑行人形（驾驶时显示，校服蓝黑）
+	# 骑手（驾驶时显示）：Kenney 模型 drive 坐姿 + 校服换色 + 书包/帽子，
+	# 与主角同一人；模型不可用回退盒子人形（下肢前倾搭脚踏，不穿车身）。
 	_rider = Node3D.new()
 	_rider.visible = false
 	_visual.add_child(_rider)
-	_part(_rider, Vector3(0, 1.28, 0.28), Vector3(0.42, 0.62, 0.26), Color.html("#2b4a8c"), Vector3(deg_to_rad(8), 0, 0))
-	_part(_rider, Vector3(0, 1.78, 0.22), Vector3(0.26, 0.3, 0.26), Color.html("#f0c8a0"))
-	_part(_rider, Vector3(0, 1.92, 0.24), Vector3(0.28, 0.12, 0.28), dark)
-	for lr in [-1.0, 1.0]:
-		_part(_rider, Vector3(lr * 0.28, 1.32, -0.05), Vector3(0.11, 0.55, 0.11), Color.html("#2b4a8c"), Vector3(deg_to_rad(48), 0, lr * deg_to_rad(10)))
-		_part(_rider, Vector3(lr * 0.2, 0.72, 0.12), Vector3(0.14, 0.55, 0.14), Color.html("#23262b"), Vector3(deg_to_rad(-38), 0, 0))
+	if not _build_rider_model():
+		_part(_rider, Vector3(0, 1.28, 0.28), Vector3(0.42, 0.62, 0.26), Color.html("#2b4a8c"), Vector3(deg_to_rad(8), 0, 0))
+		_part(_rider, Vector3(0, 1.78, 0.22), Vector3(0.26, 0.3, 0.26), Color.html("#f0c8a0"))
+		_part(_rider, Vector3(0, 1.92, 0.24), Vector3(0.28, 0.12, 0.28), dark)
+		for lr in [-1.0, 1.0]:
+			_part(_rider, Vector3(lr * 0.28, 1.32, -0.05), Vector3(0.11, 0.55, 0.11), Color.html("#2b4a8c"), Vector3(deg_to_rad(48), 0, lr * deg_to_rad(10)))
+			_part(_rider, Vector3(lr * 0.2, 0.72, 0.12), Vector3(0.14, 0.55, 0.14), Color.html("#23262b"), Vector3(deg_to_rad(-38), 0, 0))
 	# 车灯光源
 	_headlight = SpotLight3D.new()
 	_headlight.position = Vector3(0, 1.02, -0.68)
@@ -145,11 +165,131 @@ func set_joystick(j: VirtualJoystick) -> void:
 ## CR-05 模态开关:关时驾驶输入归零(车靠阻力滑停,不响应键盘/摇杆)
 func set_input_enabled(enabled: bool) -> void:
 	input_enabled = enabled
+	if not enabled:
+		_cam_touch = -1
+		_cam_mouse = false
 
 ## CR-33 相机可视距离统一读画质设置(与玩家相机同一数值)
 func set_camera_far(far_m: float) -> void:
 	if _camera != null:
 		_camera.far = far_m
+
+## 校服换装同步骑手（集成方与 Player.set_uniform 同调）。
+func set_uniform(uniform: int) -> void:
+	_uniform = clampi(uniform, 0, 1)
+	if _rider_body != null and _rider_src_mesh != null:
+		var recolored := Player.uniform_body_mesh(_uniform, _rider_src_mesh)
+		if recolored != null:
+			_rider_body.mesh = recolored
+	if _rider_pack_mat != null:
+		_rider_pack_mat.albedo_color = Color.html("#e07b24") if _uniform == 0 \
+				else Color.html("#1f8a70")
+
+## Kenney 骑手：drive 动画为坐姿握把，模型面朝 +Z 转到车头 -Z；
+## 根节点抬到座椅面附近，脚搭脚踏板（y≈0.3）不穿车身主体。
+func _build_rider_model() -> bool:
+	var scene: PackedScene = load(Player.AVATAR_MODEL)
+	if scene == null:
+		return false
+	var inst: Node3D = scene.instantiate()
+	inst.name = "RiderModel"
+	inst.scale = Vector3.ONE * Player.AVATAR_SCALE
+	inst.rotation.y = PI
+	inst.position = Vector3(0, 0.42, 0.34)
+	_rider.add_child(inst)
+	var anim: AnimationPlayer = null
+	var stack: Array = [inst]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D and n.name == "body-mesh":
+			_rider_body = n as MeshInstance3D
+			_rider_src_mesh = _rider_body.mesh
+		if n is AnimationPlayer:
+			anim = n as AnimationPlayer
+		for c in n.get_children():
+			stack.append(c)
+	if anim == null or not anim.has_animation("drive"):
+		_rider.remove_child(inst)
+		inst.queue_free()
+		_rider_body = null
+		_rider_src_mesh = null
+		return false
+	anim.get_animation("drive").loop_mode = Animation.LOOP_LINEAR
+	anim.play("drive")
+	# 书包 + 帽子（与主角一致，背朝 +Z、帽檐朝车头 -Z）
+	_rider_pack_mat = StandardMaterial3D.new()
+	_rider_pack_mat.albedo_color = Color.html("#e07b24")
+	_rider_pack_mat.roughness = 0.8
+	var pack := MeshInstance3D.new()
+	var pack_mesh := BoxMesh.new()
+	pack_mesh.size = Vector3(0.62, 0.66, 0.24)
+	pack.mesh = pack_mesh
+	pack.material_override = _rider_pack_mat
+	pack.position = Vector3(0, 1.18, 0.82)
+	pack.rotation.x = deg_to_rad(10)
+	_rider.add_child(pack)
+	var cap_mat := StandardMaterial3D.new()
+	cap_mat.albedo_color = Color.html("#173a6e")
+	cap_mat.roughness = 0.8
+	var cap := MeshInstance3D.new()
+	var cap_mesh := CylinderMesh.new()
+	cap_mesh.top_radius = 0.52
+	cap_mesh.bottom_radius = 0.58
+	cap_mesh.height = 0.14
+	cap_mesh.radial_segments = 14
+	cap.mesh = cap_mesh
+	cap.material_override = cap_mat
+	cap.position = Vector3(0, 1.98, 0.34)
+	_rider.add_child(cap)
+	var brim := MeshInstance3D.new()
+	var brim_mesh := BoxMesh.new()
+	brim_mesh.size = Vector3(0.62, 0.04, 0.34)
+	brim.mesh = brim_mesh
+	brim.material_override = cap_mat
+	brim.position = Vector3(0, 1.92, -0.24)
+	_rider.add_child(brim)
+	set_uniform(_uniform)
+	return true
+
+## 当前环绕相机偏移（自测/诊断用）：[yaw_off, pitch] 弧度。
+func camera_offset() -> Vector2:
+	return Vector2(_cam_yaw_off, _cam_pitch)
+
+func _rotate_cam(delta_px: Vector2) -> void:
+	_cam_yaw_off = wrapf(_cam_yaw_off - delta_px.x * CAM_SENSITIVITY, -PI, PI)
+	_cam_pitch = clampf(_cam_pitch + delta_px.y * CAM_SENSITIVITY,
+			CAM_PITCH_MIN, CAM_PITCH_MAX)
+	_cam_idle = 0.0
+
+## 驾驶中转视角：右半屏触摸拖动（左半屏留摇杆，多点触控按 index 隔离，
+## 摇杆/按钮由 GUI 先消费）+ 鼠标左键拖动。非驾驶/模态时不响应。
+func _unhandled_input(event: InputEvent) -> void:
+	if not driving or not input_enabled:
+		return
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.pressed:
+			var vp_w: float = get_viewport().get_visible_rect().size.x
+			if _cam_touch == -1 and touch.position.x > vp_w * 0.5:
+				_cam_touch = touch.index
+				_cam_mouse = false
+		elif touch.index == _cam_touch:
+			_cam_touch = -1
+	elif event is InputEventScreenDrag:
+		var drag := event as InputEventScreenDrag
+		if drag.index == _cam_touch:
+			_rotate_cam(drag.relative)
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.device == InputEvent.DEVICE_ID_EMULATION:
+			return
+		if mb.button_index == MOUSE_BUTTON_LEFT and _cam_touch == -1:
+			_cam_mouse = mb.pressed
+	elif event is InputEventMouseMotion:
+		var motion := event as InputEventMouseMotion
+		if _cam_mouse and _cam_touch == -1 \
+				and motion.device != InputEvent.DEVICE_ID_EMULATION:
+			_rotate_cam(motion.relative)
 
 ## 在玩家身旁空地生成；已有则移至身旁。
 ## 物理独立线程（run_on_separate_thread）下 direct_space_state 只能在
@@ -271,6 +411,12 @@ func start_driving(player: Node3D) -> bool:
 	if player.has_method("release_input_state"):
 		player.call("release_input_state")
 	_rider.visible = true
+	_cam_yaw_off = 0.0
+	_cam_pitch = deg_to_rad(18.0)
+	_cam_idle = 0.0
+	_cam_touch = -1
+	_cam_mouse = false
+	_cam_snap = true
 	_camera.make_current()
 	driving_changed.emit(true)
 	return true
@@ -415,10 +561,20 @@ func _physics_process(delta: float) -> void:
 	# 天气/打卡/地点/对话/小地图读玩家坐标即电车坐标,不再冻结在上车点
 	if driving and _player != null and is_instance_valid(_player):
 		_player.global_position = global_position
-	# 第三人称跟随相机(CR-33 射线防穿墙:枢轴->期望机位被挡则沿射线收近)
+	# 第三人称环绕跟随相机：机位 = 枢轴 + 车后方向按拖动 yaw/pitch 偏移
+	# 环绕（旧版每帧硬重置车后且无拖动入口，驾驶中滑不动视角）；
+	# 松手保持，行驶中 2.5s 无拖动后缓慢回正。射线防穿墙同 CR-33。
 	if driving:
-		var cam_pos := global_position - forward * 6.5 + Vector3(0, 3.0, 0)
-		var pivot := global_position + Vector3(0, 2.2, 0)
+		_cam_idle += delta
+		if _cam_touch == -1 and not _cam_mouse \
+				and _cam_idle > CAM_RECENTER_DELAY and absf(_speed) > 1.0:
+			_cam_yaw_off = move_toward(_cam_yaw_off, 0.0, delta * 0.35)
+			_cam_pitch = move_toward(_cam_pitch, deg_to_rad(18.0), delta * 0.2)
+		var pivot := global_position + Vector3(0, 1.55, 0)
+		var back := Basis(Vector3.UP, _cam_yaw_off) * (-forward)
+		var cam_dir := (back * cos(_cam_pitch) \
+				+ Vector3.UP * sin(_cam_pitch)).normalized()
+		var cam_pos := pivot + cam_dir * CAM_DIST
 		var to_cam := cam_pos - pivot
 		var query := PhysicsRayQueryParameters3D.create(pivot, cam_pos)
 		query.collision_mask = 1
@@ -433,6 +589,11 @@ func _physics_process(delta: float) -> void:
 			var hit_pos: Vector3 = hit["position"]
 			var dist := pivot.distance_to(hit_pos)
 			cam_pos = pivot + to_cam.normalized() * maxf(dist - 0.35, 1.2)
-		_camera.global_position = _camera.global_position.lerp(cam_pos, minf(1.0, delta * 5.0)) \
-			if _camera.global_position != Vector3.ZERO else cam_pos
-		_camera.look_at(global_position + forward * 4.0 + Vector3(0, 1.2, 0), Vector3.UP)
+		if _cam_snap or _camera.global_position == Vector3.ZERO:
+			_camera.global_position = cam_pos
+			_cam_snap = false
+		else:
+			# 帧率无关平滑（120 档不比 60 档更跟手/更抖）
+			_camera.global_position = _camera.global_position.lerp(cam_pos,
+					1.0 - exp(-8.0 * delta))
+		_camera.look_at(pivot + forward * 1.5, Vector3.UP)

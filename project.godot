@@ -11,13 +11,13 @@ config_version=5
 [application]
 
 config/name="曹县校园探索"
-config/version="0.1.0"
+config/version="0.1.1"
 config/description="曹县高级技工学校校园自由探索（程序化建模，真实比例 430x330m）"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.4", "GL Compatibility")
 config/icon="res://icon.svg"
 config/quit_on_go_back=false
-run/max_fps=60
+run/max_fps=120
 
 [autoload]
 
@@ -25,7 +25,9 @@ LogCenter="*res://scripts/systems/log_center.gd"
 
 [display]
 
+window/frame_pacing/android/enable_frame_pacing=true
 window/frame_pacing/android/swappy_mode=0
+window/vsync/vsync_mode=1
 
 window/size/viewport_width=1280
 window/size/viewport_height=720

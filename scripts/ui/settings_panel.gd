@@ -30,6 +30,7 @@ var _refreshing := false # bind 刷新期间屏蔽信号回环（双保险，控
 var _fps_values: Array[int] = []
 var _fps_buttons: Array[Button] = []
 var _hint_label: Label
+var _cur_fps: int = 60 # 打开面板时刷新提示用（档位+刷新率）
 var _quality_buttons: Array[Button] = []
 var _weather_buttons: Array[Button] = []
 var _perf_check: CheckButton
@@ -78,7 +79,7 @@ func toggle_panel() -> void:
 	_root.visible = not _root.visible
 	if _root.visible:
 		opened.emit() # CR-05 通知集成方关地图
-		_hint_label.text = GameSettings.refresh_rate_hint()
+		_hint_label.text = GameSettings.refresh_rate_hint(_cur_fps)
 		_refresh_log_section()
 
 ## CR-05/06 外部关闭(模态互斥/安卓返回键)
@@ -99,7 +100,8 @@ func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 		render_scale: float, shadow_level: int, npc_cap: int, aa_mode: int,
 		view_distance: float, tree_density: float, texture_quality: int) -> void:
 	_refreshing = true
-	_hint_label.text = GameSettings.refresh_rate_hint()
+	_cur_fps = fps
+	_hint_label.text = GameSettings.refresh_rate_hint(fps)
 	var fps_index: int = _fps_values.find(fps)
 	_select(_fps_buttons, fps_index if fps_index >= 0 else 2) # 未知档位按默认 60 显示
 	_select(_quality_buttons, clampi(quality_mode, 0, 4))

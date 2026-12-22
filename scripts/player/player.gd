@@ -1,8 +1,12 @@
 class_name Player
 extends CharacterBody3D
-## 第一人称玩家：步行 / 疾跑 / 跳跃 / 飞行，键盘 + 鼠标 + 触屏 + 虚拟摇杆。
+## 玩家：步行 / 疾跑 / 跳跃 / 飞行，键盘 + 鼠标 + 触屏 + 虚拟摇杆。
 ## 坐标约定与校园一致：x 东、z 南、y 上，1 单位 = 1 米。
 ## 节点原点在脚底，胶囊高 1.7m、半径 0.35m，相机眼高 1.62m。
+## 第三人称：SpringArm 枢轴在眼高 1.62m、pitch 作用于枢轴（相机本地零偏移），
+## 主角为 Kenney Mini Characters 模型（walk/sprint/idle/jump/fall 骨骼动画 +
+## 校服换色 + 书包/帽子与 NPC 区分）；第一人称隐藏主角。模型加载失败回退
+## 程序化摆臂摆腿盒子人。set_third_person/set_uniform/set_indoor 供集成方调。
 ## 集成方式：var p := Player.new(); add_child(p); p.setup(spawn, yaw_deg)
 ##           p.set_joystick(hud.joystick)（或 hud.bind_player(p) 自动接好）
 
@@ -24,6 +28,14 @@ const MAX_HEIGHT := 220.0
 const PITCH_LIMIT := deg_to_rad(80.0)
 const MOUSE_SENSITIVITY := 0.0042 ## 弧度/像素
 const TOUCH_SENSITIVITY := 0.005
+# 第三人称相机：枢轴眼高、臂长（室外/室内）、俯仰限（防钻地/翻顶）
+const SPRING_LENGTH_OUT := 4.6
+const SPRING_LENGTH_IN := 2.3
+const PITCH_LIMIT_THIRD_MIN := deg_to_rad(-55.0) ## 低头看脚下/楼梯
+const PITCH_LIMIT_THIRD_MAX := deg_to_rad(65.0) ## 抬头，相机压到枢轴下方
+# 主角模型：Kenney male-f 原高约 0.67m，×2.54 ≈ 1.70m（NPC 用 ×2.40）
+const AVATAR_MODEL := "res://assets/models/kenney-character-male-f.glb"
+const AVATAR_SCALE := 2.54
 
 var flying: bool = false
 var camera: Camera3D
@@ -40,6 +52,22 @@ var _mouse_looking: bool = false
 var _look_touch: int = -1 ## 正在转视角的触摸点 index
 var _jump_buffer: float = 0.0
 var _coyote: float = 0.0
+# 第三人称相机 + 主角外观
+var _spring: SpringArm3D
+var _third_person: bool = true
+var _indoor: bool = false
+var _uniform: int = 0 # 0红白 1蓝黑
+var _avatar: Node3D # 主角根（朝向层，世界 yaw 平滑转向移动方向）
+var _avatar_tilt: Node3D # 前倾层（飞行/疾跑姿态）
+var _anim_player: AnimationPlayer
+var _cur_anim: String = ""
+var _body_mesh: MeshInstance3D # 校服换色目标（body-mesh）
+var _body_src_mesh: Mesh # 原始网格（换色重映射的源）
+var _backpack_mat: StandardMaterial3D
+var _avatar_yaw: float = PI # 模型 +Z 朝向的世界 yaw（初始朝玩家前方 -Z）
+var _fallback_limbs: Dictionary = {} # 程序化回退：arm_l/arm_r/leg_l/leg_r 枢轴
+var _fallback_phase: float = 0.0
+static var _uniform_meshes: Dictionary = {} # uniform -> 换色后 ArrayMesh（与 NPC 同法）
 
 func _init() -> void:
 	floor_snap_length = 0.35
@@ -53,15 +81,32 @@ func _init() -> void:
 	cs.shape = shape
 	cs.position = Vector3(0, CAPSULE_HEIGHT * 0.5, 0)
 	add_child(cs)
+	# 第三人称弹簧臂：枢轴在眼高 1.62m（旧版 2.15m + 相机本地 +0.25 偏移，
+	# pitch 只转相机不转臂，上下楼梯时相机横切楼板）；现在 pitch 转枢轴、
+	# 相机本地零偏移，臂沿视线反方向伸缩，楼梯间自动收臂不穿板。
+	_spring = SpringArm3D.new()
+	_spring.name = "CameraSpring"
+	_spring.position = Vector3(0, EYE_HEIGHT, 0)
+	_spring.spring_length = SPRING_LENGTH_OUT
+	_spring.margin = 0.3
+	add_child(_spring)
 	camera = Camera3D.new()
 	camera.name = "Camera"
-	camera.position = Vector3(0, EYE_HEIGHT, 0)
+	camera.position = Vector3.ZERO
 	camera.fov = 68.0
 	camera.near = 0.08
 	camera.far = 1500.0
-	add_child(camera)
+	_spring.add_child(camera)
+	_avatar = Node3D.new()
+	_avatar.name = "Avatar"
+	add_child(_avatar)
+	_avatar_tilt = Node3D.new()
+	_avatar.add_child(_avatar_tilt)
 
 func _ready() -> void:
+	_spring.add_excluded_object(get_rid()) # 弹簧臂不撞自己胶囊
+	_build_avatar()
+	_apply_view()
 	camera.make_current()
 
 ## 设置出生点与初始朝向(仅开局调用;CR-22 传送走 teleport 不改重生点)。
@@ -87,6 +132,7 @@ func teleport(pos: Vector3, yaw_deg: float) -> void:
 ## CR-08 统一朝向入口:同步内部 _yaw 与节点旋转,禁止外部直写 rotation.y。
 func set_yaw_deg(yaw_deg: float) -> void:
 	_yaw = deg_to_rad(yaw_deg)
+	_avatar_yaw = PI - _yaw # 主角朝向同步玩家前方，不慢慢转过来
 	_apply_rotation()
 
 func yaw_deg() -> float:
@@ -100,6 +146,285 @@ func set_input_enabled(enabled: bool) -> void:
 
 func set_joystick(j: VirtualJoystick) -> void:
 	_joystick = j
+
+## 第三/第一人称切换：第三人称相机挂弹簧臂（本地零偏移）+ 显示主角；
+## 第一人称相机回眼高 + 隐藏主角（防遮挡/穿头）。
+func set_third_person(enabled: bool) -> void:
+	_third_person = enabled
+	if is_inside_tree():
+		_apply_view()
+
+func is_third_person() -> bool:
+	return _third_person
+
+## 室内判定（集成方按建筑 AABB 算）：室内缩短臂长，楼梯/走廊不顶墙。
+func set_indoor(indoor: bool) -> void:
+	_indoor = indoor
+
+## 校服换装：0红白 1蓝黑。模型模式重映射 body 网格 UV 到色板格（同 NPC 法），
+## 书包色随之区分；回退模式换躯干/袖子材质色。
+func set_uniform(uniform: int) -> void:
+	_uniform = clampi(uniform, 0, 1)
+	if _body_mesh != null and _body_src_mesh != null:
+		var recolored := uniform_body_mesh(_uniform, _body_src_mesh)
+		if recolored != null:
+			_body_mesh.mesh = recolored
+	if _backpack_mat != null:
+		_backpack_mat.albedo_color = Color.html("#e07b24") if _uniform == 0 \
+				else Color.html("#1f8a70")
+	for key in ["torso", "arm_l_mesh", "arm_r_mesh"]:
+		if _fallback_limbs.has(key):
+			var mi := _fallback_limbs[key] as MeshInstance3D
+			(mi.material_override as StandardMaterial3D).albedo_color = \
+					Color.html("#c62f2f") if _uniform == 0 else Color.html("#2b5ea7")
+
+## 当前主角动画名（自测/诊断用；回退模式返回程序化状态名）。
+func current_anim() -> String:
+	return _cur_anim
+
+func _apply_view() -> void:
+	if _third_person:
+		if camera.get_parent() != _spring:
+			camera.reparent(_spring)
+		camera.position = Vector3.ZERO # 本地零偏移，位置全由弹簧臂决定
+		camera.rotation = Vector3.ZERO
+		_avatar.visible = true
+	else:
+		if camera.get_parent() != self:
+			camera.reparent(self)
+		camera.position = Vector3(0, EYE_HEIGHT, 0)
+		_avatar.visible = false
+	_apply_rotation()
+
+func _build_avatar() -> void:
+	var scene: PackedScene = load(AVATAR_MODEL)
+	if scene != null:
+		var inst: Node3D = scene.instantiate()
+		inst.name = "Model"
+		inst.scale = Vector3.ONE * AVATAR_SCALE
+		# 模型面朝 +Z，朝向层 _avatar_yaw 已把 +Z 对准移动方向，此处不再旋转
+		_avatar_tilt.add_child(inst)
+		var stack: Array = [inst]
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			if n is MeshInstance3D and n.name == "body-mesh":
+				_body_mesh = n as MeshInstance3D
+				_body_src_mesh = _body_mesh.mesh
+			if n is AnimationPlayer:
+				_anim_player = n as AnimationPlayer
+				for anim_name in ["idle", "walk", "sprint", "fall"]:
+					if _anim_player.has_animation(anim_name):
+						_anim_player.get_animation(anim_name).loop_mode = \
+								Animation.LOOP_LINEAR
+			for c in n.get_children():
+				stack.append(c)
+		if _anim_player == null:
+			_avatar_tilt.remove_child(inst)
+			inst.queue_free()
+			_body_mesh = null
+			_body_src_mesh = null
+	if _anim_player == null:
+		_build_avatar_fallback()
+	else:
+		set_uniform(_uniform)
+		_play_anim("idle")
+	_build_accessories()
+
+## 与 NPC 区分：橙/青书包 + 深蓝鸭舌帽（朝向层本地前方 +Z）。
+func _build_accessories() -> void:
+	_backpack_mat = StandardMaterial3D.new()
+	_backpack_mat.albedo_color = Color.html("#e07b24") if _uniform == 0 \
+			else Color.html("#1f8a70")
+	_backpack_mat.roughness = 0.8
+	var pack := MeshInstance3D.new()
+	var pack_mesh := BoxMesh.new()
+	pack_mesh.size = Vector3(0.62, 0.66, 0.24) # Q版躯干宽约0.9m，书包按比例放大
+	pack.mesh = pack_mesh
+	pack.material_override = _backpack_mat
+	pack.position = Vector3(0, 0.92, -0.44) # 朝向层本地前方 +Z，书包在背后 -Z
+	_avatar_tilt.add_child(pack)
+	var cap_mat := StandardMaterial3D.new()
+	cap_mat.albedo_color = Color.html("#173a6e")
+	cap_mat.roughness = 0.8
+	var cap := MeshInstance3D.new()
+	var cap_mesh := CylinderMesh.new()
+	cap_mesh.top_radius = 0.52 # Q版头宽约1.15m，帽子须盖住头顶
+	cap_mesh.bottom_radius = 0.58
+	cap_mesh.height = 0.14
+	cap_mesh.radial_segments = 14
+	cap.mesh = cap_mesh
+	cap.material_override = cap_mat
+	cap.position = Vector3(0, 1.70, 0)
+	_avatar_tilt.add_child(cap)
+	var brim := MeshInstance3D.new()
+	var brim_mesh := BoxMesh.new()
+	brim_mesh.size = Vector3(0.62, 0.04, 0.34)
+	brim.mesh = brim_mesh
+	brim.material_override = cap_mat
+	brim.position = Vector3(0, 1.64, 0.58) # 帽檐朝本地前方 +Z
+	_avatar_tilt.add_child(brim)
+
+## 模型不可用时的程序化回退：盒子身体 + 肩/髋枢轴摆臂摆腿（姿态在 _process）。
+func _build_avatar_fallback() -> void:
+	var top := Color.html("#c62f2f") if _uniform == 0 else Color.html("#2b5ea7")
+	var skin := Color.html("#f0c8a0")
+	var dark := Color.html("#23262b")
+	_fallback_limbs["torso"] = _fallback_part(_avatar_tilt,
+			Vector3(0, 1.08, 0), Vector3(0.44, 0.58, 0.26), top)
+	_fallback_part(_avatar_tilt, Vector3(0, 1.55, 0),
+			Vector3(0.3, 0.32, 0.3), skin)
+	for side in [-1.0, 1.0]:
+		var tag := "l" if side < 0.0 else "r"
+		var arm := Node3D.new()
+		arm.position = Vector3(side * 0.29, 1.32, 0)
+		_avatar_tilt.add_child(arm)
+		_fallback_limbs["arm_" + tag] = arm
+		_fallback_limbs["arm_" + tag + "_mesh"] = _fallback_part(arm,
+				Vector3(0, -0.27, 0), Vector3(0.13, 0.54, 0.15), top)
+		_fallback_part(arm, Vector3(0, -0.59, 0),
+				Vector3(0.1, 0.11, 0.11), skin)
+		var leg := Node3D.new()
+		leg.position = Vector3(side * 0.12, 0.82, 0)
+		_avatar_tilt.add_child(leg)
+		_fallback_limbs["leg_" + tag] = leg
+		_fallback_part(leg, Vector3(0, -0.36, 0),
+				Vector3(0.16, 0.72, 0.19), dark)
+		_fallback_part(leg, Vector3(0, -0.77, -0.04),
+				Vector3(0.16, 0.09, 0.27), Color.WHITE)
+
+func _fallback_part(parent: Node3D, pos: Vector3, size: Vector3,
+		color: Color) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.roughness = 0.85
+	mi.material_override = mat
+	mi.position = pos
+	parent.add_child(mi)
+	return mi
+
+func _play_anim(anim_name: String) -> void:
+	if _anim_player == null or _cur_anim == anim_name:
+		return
+	if not _anim_player.has_animation(anim_name):
+		return
+	_cur_anim = anim_name
+	_anim_player.play(anim_name, 0.16) # 0.16s 交叉淡化，切换不跳变
+
+## 主角动画/朝向/弹簧臂每帧更新（渲染帧，120 档下同样平滑）。
+func _process(delta: float) -> void:
+	# 臂长平滑：室内目标更短；被墙/楼板顶住时按 hit length 收臂，
+	# 避免 SpringArm 每帧硬缩的抖动（楼梯间穿板配合修复）。
+	var base_len := SPRING_LENGTH_IN if _indoor else SPRING_LENGTH_OUT
+	var hit_len := _spring.get_hit_length()
+	var target_len := base_len
+	if hit_len < _spring.spring_length - 0.3:
+		target_len = clampf(hit_len + 0.45, 1.3, base_len)
+	_spring.spring_length = lerpf(_spring.spring_length, target_len,
+			1.0 - exp(-7.0 * delta))
+	if not _third_person:
+		return
+	# 臂被压到极短（贴墙/楼梯转角）时藏主角，防相机钻进身体
+	_avatar.visible = _spring.get_hit_length() > 0.75
+	var h_speed := Vector2(velocity.x, velocity.z).length()
+	# 朝向平滑转向移动方向（模型 +Z 世界 yaw）；静止保持上次朝向
+	if h_speed > 0.35:
+		var desired := atan2(velocity.x, velocity.z)
+		_avatar_yaw = lerp_angle(_avatar_yaw, desired,
+				1.0 - exp(-10.0 * delta))
+	_avatar.rotation.y = _avatar_yaw - rotation.y
+	# 飞行/疾跑前倾（顶朝前方 -Z 为负角），空中更明显
+	var lean := 0.0
+	if flying:
+		lean = clampf(h_speed * 0.016, 0.12, 0.55)
+	elif not is_on_floor():
+		lean = 0.14
+	elif h_speed > 6.2:
+		lean = 0.16
+	_avatar_tilt.rotation.x = lerpf(_avatar_tilt.rotation.x, -lean,
+			1.0 - exp(-6.0 * delta))
+	if _anim_player != null:
+		var anim := "idle"
+		var speed_scale := 1.0
+		if flying:
+			anim = "fall" if velocity.y < -1.0 else "jump"
+		elif not is_on_floor():
+			anim = "jump" if velocity.y > 1.2 else "fall"
+		elif h_speed > 6.2:
+			anim = "sprint"
+			speed_scale = clampf(h_speed / SPRINT_SPEED, 0.8, 1.25)
+		elif h_speed > 0.35:
+			anim = "walk"
+			# 步频随移速：4.6m/s 步行约 1.5 倍速，慢走不滑步
+			speed_scale = clampf(h_speed / 3.0, 0.55, 1.55)
+		_play_anim(anim)
+		_anim_player.speed_scale = speed_scale
+	else:
+		# 程序化回退摆臂摆腿：相位由距离驱动
+		_fallback_phase += h_speed * delta * 2.1
+		var swing := sin(_fallback_phase) * clampf(h_speed / WALK_SPEED, 0.0, 1.0) * 0.6
+		var air := not is_on_floor() or flying
+		(_fallback_limbs["leg_l"] as Node3D).rotation.x = 0.5 if air else swing
+		(_fallback_limbs["leg_r"] as Node3D).rotation.x = -0.35 if air else -swing
+		(_fallback_limbs["arm_l"] as Node3D).rotation.x = -2.6 if flying else -swing * 0.85
+		(_fallback_limbs["arm_r"] as Node3D).rotation.x = -2.6 if flying else swing * 0.85
+		_cur_anim = "fly" if flying else ("air" if air else \
+				("walk" if h_speed > 0.35 else "idle"))
+
+## 校服换色：按骨骼分区重映射 body 网格 UV 到 colormap 色板格。
+## 与 npc.gd _uniform_body_mesh 同法（骨骼序 1/2 腿 3 躯干 4/5 臂，
+## 手 |x|>0.325 与脖子保留肤色）；主角只用 male-f，缓存按校服档。
+static func uniform_body_mesh(uniform: int, src: Mesh) -> ArrayMesh:
+	if _uniform_meshes.has(uniform):
+		return _uniform_meshes[uniform]
+	if src == null or src.get_surface_count() < 1:
+		return null
+	var arrays := src.surface_get_arrays(0)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+	var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+	if verts.is_empty() or uvs.size() != verts.size() \
+			or bones.size() < verts.size() * 4:
+		return null
+	var white := Vector2(14.5 / 16.0, 12.5 / 16.0)
+	var red := Vector2(14.5 / 16.0, 8.5 / 16.0)
+	var blue := Vector2(0.5 / 16.0, 4.5 / 16.0)
+	var navy := Vector2(2.5 / 16.0, 12.5 / 16.0)
+	var black := Vector2(6.5 / 16.0, 12.5 / 16.0)
+	var scheme: Array = [white, red, red, navy, white] if uniform == 0 \
+			else [blue, blue, white, black, black]
+	var new_uvs := PackedVector2Array()
+	new_uvs.resize(uvs.size())
+	for i in verts.size():
+		var bone: int = bones[i * 4]
+		var best_w: float = weights[i * 4]
+		for k in range(1, 4):
+			if weights[i * 4 + k] > best_w:
+				best_w = weights[i * 4 + k]
+				bone = bones[i * 4 + k]
+		var p: Vector3 = verts[i]
+		var uv: Vector2 = uvs[i]
+		match bone:
+			3:
+				if p.y <= 0.315:
+					uv = scheme[2] if (p.z > 0.09 and p.y > 0.255 \
+							and p.y < 0.295) else scheme[0]
+			4, 5:
+				if absf(p.x) <= 0.325:
+					uv = scheme[1]
+			1, 2:
+				uv = scheme[4] if p.y < 0.05 else scheme[3]
+		new_uvs[i] = uv
+	arrays[Mesh.ARRAY_TEX_UV] = new_uvs
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	am.surface_set_material(0, src.surface_get_material(0))
+	_uniform_meshes[uniform] = am
+	return am
 
 ## 切换飞行/步行，返回切换后的状态。飞行时无重力，可升降；
 ## 切回步行时从当前高度自然下落。
@@ -157,17 +482,25 @@ func _respawn() -> void:
 	if is_inside_tree():
 		reset_physics_interpolation()
 	_yaw = deg_to_rad(_spawn_yaw_deg)
+	_avatar_yaw = PI - _yaw
 	_pitch = 0.0
 	_apply_rotation()
 
 func _apply_rotation() -> void:
 	# Godot 前方为 -Z；rotation.y 取负使 _yaw 增大时朝东转（与罗盘方位一致）
 	rotation.y = -_yaw
-	camera.rotation.x = _pitch
+	if _third_person:
+		# pitch 作用于弹簧臂枢轴：相机沿视线反方向升降环绕，不再原地俯仰穿板
+		_spring.rotation.x = _pitch
+		camera.rotation = Vector3.ZERO
+	else:
+		camera.rotation.x = _pitch
 
 func _rotate_view(delta_px: Vector2, sensitivity: float) -> void:
 	_yaw += delta_px.x * sensitivity
-	_pitch = clampf(_pitch - delta_px.y * sensitivity, -PITCH_LIMIT, PITCH_LIMIT)
+	var lo := PITCH_LIMIT_THIRD_MIN if _third_person else -PITCH_LIMIT
+	var hi := PITCH_LIMIT_THIRD_MAX if _third_person else PITCH_LIMIT
+	_pitch = clampf(_pitch - delta_px.y * sensitivity, lo, hi)
 	_apply_rotation()
 
 ## 释放全部按住状态（模态打开/驾驶/失焦时由 HUD 或系统调用，防卡住）

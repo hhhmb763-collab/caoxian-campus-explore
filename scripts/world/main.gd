@@ -31,13 +31,8 @@ var _flashlight: SpotLight3D
 var _lamp_mat: StandardMaterial3D
 var _glass_mat: StandardMaterial3D
 # 视角/校服
-var _third_person: bool = true # 默认第三人称
+var _third_person: bool = true # 默认第三人称（主角模型/弹簧臂在 Player 内）
 var _uniform: int = 0 # 0红白 1蓝黑
-var _body: Node3D
-var _body_top: MeshInstance3D
-var _body_sleeve_l: MeshInstance3D
-var _body_sleeve_r: MeshInstance3D
-var _spring: SpringArm3D
 # 导航
 var _nav_target: Vector3 = Vector3.INF
 var _nav_name: String = ""
@@ -78,6 +73,9 @@ func _ready() -> void:
 	_setup_extras()
 	_setup_ui()
 	_apply_settings()
+	# 下一帧表面就绪后再申一次帧率档：启动期 max_fps=120 请求高刷，
+	# 此处落到用户档位，防安卓 Surface/Swappy 停在启动值或 60Hz
+	_apply_settings.call_deferred()
 	LogCenter.context_provider = func() -> Dictionary:
 		return {"player_pos": str(_effective_pos()), "quality_mode": _settings.quality_mode, "weather": _weather.current}
 	print("[M4] campus built: buildings=", Campus.buildings().size(),
@@ -438,6 +436,12 @@ func _effective_pos() -> Vector3:
 
 ## CR-06 安卓返回键(project.godot quit_on_go_back=false):依次关地图/设置/对话,都关才退出
 func _notification(what: int) -> void:
+	# 切后台/锁屏后安卓可能把刷新率降回 60Hz，恢复前台重申帧率档
+	if what == NOTIFICATION_APPLICATION_RESUMED \
+			or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		if _settings != null:
+			_settings.apply(get_viewport())
+		return
 	if what != NOTIFICATION_WM_GO_BACK_REQUEST:
 		return
 	if _map != null and _map.is_open():
@@ -472,7 +476,8 @@ func _process(delta: float) -> void:
 	# CR-05 模态打开时 HUD/玩家键盘/电车键盘全禁用(触屏+键盘双路隔离)
 	var modal_open: bool = _panel.is_open() or _map.is_open()
 	_hud.set_input_enabled(not modal_open)
-	_player.set_input_enabled(not modal_open)
+	# 驾驶中玩家输入全关：右半屏拖动归电车环绕相机，不再暗中转玩家朝向
+	_player.set_input_enabled(not modal_open and not _bike.driving)
 	_bike.set_input_enabled(not modal_open)
 	# 驾驶与飞行互斥
 	if _bike.driving and _player.flying:
@@ -511,6 +516,7 @@ func _update_location() -> void:
 			indoor = true
 			break
 	_weather.set_indoor(indoor)
+	_player.set_indoor(indoor) # 室内缩弹簧臂，楼梯间相机不顶墙穿板
 
 # ---------------------------------------------------------------- 校验截图
 func _maybe_screenshot() -> void:
@@ -603,12 +609,7 @@ func _setup_extras() -> void:
 	var glass_node := get_node_or_null("Batch_glass") as MultiMeshInstance3D
 	if glass_node != null:
 		_glass_mat = glass_node.material_override as StandardMaterial3D
-	# 第三人称弹簧臂（防穿墙，室内自动拉近）
-	_spring = SpringArm3D.new()
-	_spring.position = Vector3(0, 2.15, 0)
-	_spring.spring_length = 4.6
-	_spring.margin = 0.35
-	_player.add_child(_spring)
+	# 第三人称弹簧臂+主角模型在 Player 内（枢轴眼高 1.62m，见 player.gd）
 	# 手电筒（挂玩家相机）
 	_flashlight = SpotLight3D.new()
 	_flashlight.spot_range = 45.0
@@ -616,15 +617,6 @@ func _setup_extras() -> void:
 	_flashlight.light_energy = 2.2
 	_flashlight.visible = false
 	_player.camera.add_child(_flashlight)
-	# 玩家身体（第三人称可见，校服换装）
-	_body = Node3D.new()
-	_body.visible = false
-	_player.add_child(_body)
-	_body_top = _body_part(Vector3(0, 1.05, 0), Vector3(0.44, 0.62, 0.26), Color(0.75, 0.16, 0.18))
-	_body_part(Vector3(0, 0.45, 0), Vector3(0.4, 0.62, 0.24), Color(0.13, 0.14, 0.2))
-	_body_part(Vector3(0, 1.58, 0), Vector3(0.3, 0.34, 0.3), Color(0.92, 0.76, 0.62))
-	_body_sleeve_l = _body_part(Vector3(-0.32, 1.02, 0), Vector3(0.16, 0.58, 0.18), Color(0.75, 0.16, 0.18))
-	_body_sleeve_r = _body_part(Vector3(0.32, 1.02, 0), Vector3(0.16, 0.58, 0.18), Color(0.75, 0.16, 0.18))
 	# 导航箭头（玩家头顶上方浮动指向目标）
 	_nav_arrow = MeshInstance3D.new()
 	var prism := PrismMesh.new()
@@ -644,18 +636,6 @@ func _setup_extras() -> void:
 	_apply_time()
 	_third_person = _settings.third_person
 	_apply_view()
-
-func _body_part(pos: Vector3, size: Vector3, color: Color) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = size
-	mi.mesh = bm
-	mi.position = pos
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mi.material_override = mat
-	_body.add_child(mi)
-	return mi
 
 func _side_button(text: String, y: float) -> Button:
 	var btn := Button.new()
@@ -807,21 +787,12 @@ func _toggle_view() -> void:
 	_show_toast("第三人称" if _third_person else "第一人称")
 
 func _apply_view() -> void:
-	_body.visible = _third_person
-	if _third_person:
-		if _player.camera.get_parent() != _spring:
-			_player.camera.reparent(_spring)
-		_player.camera.position = Vector3(0, 0.25, 0)
-	else:
-		if _player.camera.get_parent() != _player:
-			_player.camera.reparent(_player)
-		_player.camera.position = Vector3(0, Player.EYE_HEIGHT, 0)
+	_player.set_third_person(_third_person)
 
 func _toggle_uniform() -> void:
 	_uniform = 1 - _uniform
-	var top := Color(0.75, 0.16, 0.18) if _uniform == 0 else Color(0.10, 0.25, 0.62)
-	for mi in [_body_top, _body_sleeve_l, _body_sleeve_r]:
-		(mi.material_override as StandardMaterial3D).albedo_color = top
+	_player.set_uniform(_uniform)
+	_bike.set_uniform(_uniform) # 骑手同套校服
 	_show_toast("校服：" + ("红白" if _uniform == 0 else "蓝黑") + "（切第三人称可见）")
 
 func _take_photo() -> void:

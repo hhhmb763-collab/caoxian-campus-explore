@@ -14,9 +14,10 @@ extends RefCounted
 ##   直通中央走廊（宽 3m，沿东西向，位于建筑中线）。
 ## - 楼梯间在东端、背门一侧：宽 3.6m 直跑梯自西向东上行，
 ##   西端门洞在下层进梯、东端门洞在上层出梯（顶层无西门、首层无东门）。
-##   楼板洞口只开在梯段中后部（前部上方保留楼板作上层进梯平台，
-##   下层在该处净高 ≥2.3m）；洞口两侧分别是走廊隔墙与楼梯间围墙，无坠落口。
-## - 楼梯踏步为视觉盒，碰撞是一块与梯段同坡的斜坡盒（坡度约 30°），保证可攀爬；
+##   楼板洞口开在梯段 13% 处起（v0.1.1 修复：原 35% 处净高仅约 1.96m，
+##   第三人称相机必穿板；13% 处净高 ≥2.6m）；洞口两侧分别是走廊隔墙与楼梯间围墙。
+## - 楼梯踏步为视觉盒（顶面下移半个踢面与斜坡面齐平，防脚陷踏步），
+##   碰撞是一块与梯段同坡的斜坡盒（坡度约 30°，顶面与坡线重合、两端与地面齐平无凸唇）；
 ##   墙/楼板/楼梯/舞台带碰撞。课桌椅/上下铺/食堂餐桌椅用 Kenney Furniture Kit
 ##   CC0 单个 GLB（见 LICENSES.md），按建筑分批 MultiMesh 批处理（视锥剔除以栋为单位，
 ##   不投影）并带盒碰撞；模型加载失败时自动回退原程序化家具（无碰撞）。
@@ -104,8 +105,8 @@ static func _layout(kind: String, cx: float, cz: float, w: float, d: float, floo
 		# 楼梯间两道纵墙的中心线 z：靠走廊侧 = 走廊边线，远侧 = 围墙
 		"stair_wall_z": cz - float(s) * corr_half,
 		"stair_far_z": cz - float(s) * (corr_half + 0.1 + STAIR_W + 0.1),
-		# 楼板洞口 x 范围：梯段 35% 处至平台西缘
-		"hole_x0": bay_x0 + entry_len + run * 0.35,
+		# 楼板洞口 x 范围：梯段 13% 处至平台西缘（净高 fh*0.87-0.25，宿舍约 2.71m）
+		"hole_x0": bay_x0 + entry_len + run * 0.13,
 		"hole_x1": bay_x0 + entry_len + run,
 	}
 
@@ -161,16 +162,20 @@ static func _stairs(L: Dictionary) -> void:
 	var ny: float = cos(ang)
 	for f in range(floors - 1):
 		var y0: float = _floor_y(L, f)
-		# 踏步（视觉）
+		# 踏步（视觉）：顶面下移半个踢面，使踏面中心与斜坡碰撞面齐平，
+		# 脚底不再陷进踏步前部（v0.1.1 穿模修复，原错位约 0.11~0.25m）
 		for i in range(steps):
 			var fi: float = float(i)
 			var sx: float = x_start + (fi + 0.5) * tread
-			var top: float = y0 + (fi + 1.0) * riser
+			var top: float = y0 + (fi + 0.5) * riser
 			_box(sx, top - 0.11, zc, tread + 0.05, 0.22, STAIR_W, C_STAIR) # 踏步加厚，消除级间透光缝
-		# 斜坡碰撞（顶面略高于坡线 0.05，脚不陷踏步；与踏步同色，穿插不可见）
+			# 踏步前缘防滑条（深色细条，视觉上仍读作台阶）
+			_box(sx - tread * 0.5 + 0.03, top + 0.005, zc, 0.06, 0.012, STAIR_W - 0.2, C_FRAME)
+		# 斜坡碰撞：顶面与坡线重合（中心沿法线下移半厚 0.15），
+		# 两端顶角与下层地面/上层楼板齐平，无凸唇卡脚（原上抬 0.05 形成 0.043m 凸唇）
 		var mid_x: float = x_start + run * 0.5
 		var mid_y: float = y0 + fh * 0.5
-		WB.box_rot(Vector3(mid_x - nx * 0.10, mid_y - ny * 0.10, zc),
+		WB.box_rot(Vector3(mid_x - nx * 0.15, mid_y - ny * 0.15, zc),
 			Vector3(slope_len, 0.30, STAIR_W - 0.1), C_STAIR, Vector3(0, 0, ang), true)
 		# 两侧梯梁 + 扶手（斜置）+ 立柱
 		for side_v in [-1.0, 1.0]:
@@ -181,14 +186,18 @@ static func _stairs(L: Dictionary) -> void:
 			var hz: float = zc + side * (STAIR_W * 0.5 - 0.16)
 			WB.box_rot(Vector3(mid_x + nx * 0.92, mid_y + ny * 0.92, hz),
 				Vector3(slope_len, 0.07, 0.07), C_WOOD, Vector3(0, 0, ang))
+			# 扶手栏板纯碰撞（防身体/相机穿扶手，v0.1.1）：斜置薄板贴扶手内侧
+			WB.collide_box(Vector3(mid_x + nx * 0.55, mid_y + ny * 0.55, hz),
+				Vector3(slope_len, 0.85, 0.05), Vector3(0, 0, ang))
 			for p in range(4):
 				var t: float = (float(p) + 0.5) / 4.0
 				var px: float = x_start + run * t
 				var py: float = y0 + fh * t
 				_box(px, py + 0.44, hz, 0.05, 0.88, 0.05, C_FRAME)
-		# 出梯平台（带碰撞）：顶面比上层楼板低 0.02 错高，避免与东侧楼板重叠区共面 z-fighting（CR-35）
+		# 出梯平台视觉（无碰撞，东侧楼板已覆盖该区带碰撞，免双层碰撞面）：
+		# 顶面比上层楼板低 0.02 错高，避免共面 z-fighting（CR-35）
 		_box((hole_x1 + bay_x1) * 0.5, y0 + fh - 0.145, zc,
-			bay_x1 - hole_x1, 0.25, STAIR_W, C_FLOOR, true)
+			bay_x1 - hole_x1, 0.25, STAIR_W, C_FLOOR)
 
 ## 楼梯间围墙（远侧纵墙）。靠走廊侧纵墙由隔墙逻辑生成（走廊式）或在此补（开敞式）。
 static func _stairwell_walls(L: Dictionary, y: float, f: int, open_plan: bool) -> void:

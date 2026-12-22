@@ -46,3 +46,10 @@
 - CI 断言全过：包名、versionName 0.1.0/versionCode 100、minSdk 31、targetSdk 35、仅 arm64-v8a、INTERNET、log_config.cfg 入包、docs 截图未入包、ELF LOAD ≥16KB、zipalign -P 16、apksigner 验证。
 - Release：https://github.com/hhhmb763-collab/caoxian-campus-explore/releases/tag/v0.1.0 ，APK 77,025,474 字节，附 SHA256SUMS。
 - 构建中修复：ANDROID_HOME/ANDROID_SDK_ROOT 双路径冲突；aapt2 断言标签 minSdkVersion。
+
+## v0.1.1 修复（CR-66~CR-69）
+
+- CR-66 楼梯穿模：洞口西缘 35%→13%（净高≥2.6m）；踏步顶面下移半踢面与斜坡面齐平；斜坡顶面与坡线重合去凸唇；扶手栏板加碰撞；平台去双层碰撞；女生宿舍 x31/w66、男生宿舍 x99/w64 消除重叠。验证：物理步行逐栋逐层上/下（headless），已完成 59 项全 ok、脚底穿模量 max 0.026m（原约 0.25m）；全量 114 项因 headless 实时物理超时未跑完，真机待测。
+- CR-67 电车视角：驾驶中右半屏拖动环绕相机、松手缓慢回正，与摇杆多点触控并行；自测模拟拖动验证。
+- CR-68 120 帧：run/max_fps 60→120、vsync 启用、Swappy 严格模式、设置页显示刷新率与 max_fps 实值；真机 120Hz 实测待用户。
+- CR-69 主角走路动画：见 IMPLEMENTED.md 与 docs/walk_anim.png；真机观感待测。
