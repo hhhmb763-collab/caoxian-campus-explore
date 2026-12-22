@@ -6,10 +6,10 @@
 
 | 需求 | 实现方式 | 文件 | 验证 |
 |---|---|---|---|
-| 校园建模 427×326m 真实比例 | 数据表驱动程序化生成：14 栋建筑、广场/停车场/400m 操场/篮球场、道路、围墙、校门、校外环境 | `data/campus.json`、`scripts/campus.gd`、`scripts/wb.gd` | 已验证（截图与卫星图布局一致） |
-| 自由探索/飞行 | 步行 4.6m/s、疾跑、跳跃、飞行 22m/s 升降、触屏摇杆+右半屏拖动视角、WASD/空格/F | `scripts/player.gd`、`joystick.gd`、`hud.gd` | 已验证逻辑；真机手感未验证 |
-| 建筑可进入 | 门洞/走廊/楼梯（斜坡碰撞）/教室宿舍食堂场馆室内家具，室内批次不投影 | `scripts/interior.gd` | 已验证（室内截图）；逐栋走通未全测 |
-| 路人 NPC | 40 人上限、红白/蓝黑校服、广场/主干道/操场巡逻、摆臂步态，数量随画质 | `scripts/npc.gd`、`main.gd` | 已验证生成运行 |
+| 校园建模 427×326m 真实比例 | 数据表驱动程序化生成：14 栋建筑、广场/停车场/400m 操场/篮球场、道路、围墙、校门、校外环境 | `data/campus.json`、`scripts/world/campus.gd`、`scripts/world/wb.gd` | 已验证（截图与卫星图布局一致） |
+| 自由探索/飞行 | 步行 4.6m/s、疾跑、跳跃、飞行 22m/s 升降、触屏摇杆+右半屏拖动视角、WASD/空格/F | `scripts/player/player.gd`、`joystick.gd`、`hud.gd` | 已验证逻辑；真机手感未验证 |
+| 建筑可进入 | 门洞/走廊/楼梯（斜坡碰撞）/教室宿舍食堂场馆室内家具，室内批次不投影 | `scripts/world/interior.gd` | 已验证（室内截图）；逐栋走通未全测 |
+| 路人 NPC | 40 人上限、红白/蓝黑校服、广场/主干道/操场巡逻、摆臂步态，数量随画质 | `scripts/systems/npc.gd`、`main.gd` | 已验证生成运行 |
 | 公开仓库/云端构建 | 仓库已公开；CI 工作流预研完成未入库 | `docs/ci-notes.md`、`export_presets.cfg` | **未实现出包（M5）** |
 | 转 UE4 预留 | 引擎无关 JSON 数据表 + README 换算说明 | `data/campus.json`、README | 已实现 |
 | 骁龙/天玑+安卓12~17 | Compatibility GLES3、arm64、minSdk31/target36、ETC2、16KB 对齐 CI 校验（须 Godot ≥4.5 模板） | `docs/compatibility.md` | 选型已落实；**出包验证未做（M5）** |
@@ -18,7 +18,7 @@
 | 画质+自定义 | 低/中/高/自动/自定义；缩放/阴影/路人数/AA/可视距离/树木密度/贴图逐项，即时生效持久化 | `settings.gd`、`settings_panel.gd`、`main.gd` | 已验证 UI 与应用逻辑 |
 | 天气五档 | 晴/多云/雨/雪/打雷（闪电+程序化雷声），3 秒平滑过渡，粒子随画质，持久化 | `weather.gd` | 已验证运行；视觉效果真机未验证 |
 | 小电车 | 生成按钮身旁生成、靠近驾驶提示、第三人称驾驶、40km/h、倾斜转弯、车灯、下车、碰撞、与飞行互斥；程序化建模（无合适 CC0 模型） | `vehicle.gd`、`main.gd` | 已验证逻辑；驾驶手感未验证 |
-| 现成模型 | Kenney CC0 橡树（MultiMesh+碰撞，密度随画质）、轿车（停车场）；其余程序化；QAL 不入仓 | `assets/models/`、`ATTRIBUTION.md`、`docs/assets.md` | 已验证导入与运行 |
+| 现成模型 | Kenney CC0 橡树（MultiMesh+碰撞，密度随画质）、轿车（停车场）；其余程序化；QAL 不入仓 | `assets/models/`、`LICENSES.md`、`docs/assets.md` | 已验证导入与运行 |
 | 地图传送+导航 | 真实比例地图读 campus.json 绘制、建筑标注、玩家标记朝向、点选传送（入口前空地）/导航（箭头+距离）；驾驶传送先下车且电车一并到身旁，飞行传送落回地面 | `map_panel.gd`、`main.gd` | 已验证地图截图；点击交互真机未验证 |
 | 昼夜+手电 | 时间预设清晨/正午/黄昏/夜晚/自动流逝（1 游戏小时=60 秒）；夜晚路灯亮、窗户亮灯、手电开关 | `main.gd`、`weather.gd`（时间缩放叠加） | 已验证夜晚截图 |
 | 拍照模式 | 隐藏 UI 截图存 `user://photos/` | `main.gd` | 已验证逻辑；**存安卓相册未实现**（需媒体权限，下期） |
@@ -27,6 +27,9 @@
 | 校园打卡 | 10 个打卡点靠近自动打卡，进度存 `user://checkins.cfg` | `main.gd` | 已验证逻辑 |
 | NPC 随机互动 | 每局随机 20~30% 可互动（头顶「!」），靠近「对话」按钮，台词池结合天气/地点，停下转身面对玩家，60 秒冷却 | `data/dialogue.json`、`npc.gd`、`main.gd` | 已验证生成（9/40 等）；对话交互真机未验证 |
 | 官方文档审计 | 审计 Agent 查 docs.godotengine.org 对照代码，报告 `DOCS_AUDIT.md`（仓库外） | — | **进行中，报告出来后逐条修复并记录于此** |
+
+| 精细化还原样板（校门→广场→主楼） | 程序化噪声+格纹纹理三平面映射、配色去饱和、光照/雾/饱和度校准、玻璃反光、窗带横档窗台、空调外机、接触阴影裙边、入口玻璃门、人行道斑马线宣传栏长椅垃圾桶、地标（主楼顶红字校徽/校门塔楼石碑/看台五环/广场旗杆）、Kenney 树木叶色校准 | `scripts/world/wb.gd`、`campus.gd`、`landmarks.gd`、`main.gd` | 已验证截图 `docs/m4_sample.png`；全校推广与对照航拍迭代进行中 |
+| 目录重构 | scenes/scripts 分层/data/assets/docs，git mv 保历史，根目录只留核心文件 | 全仓库 | 已验证 headless import+运行 |
 
 ## 未实现 / 下期
 

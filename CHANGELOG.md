@@ -10,4 +10,4 @@
 - 适配规格：骁龙+天玑、Android 12~17（minSdk31/target36）、arm64、Compatibility GLES3、ETC2、16KB 对齐校验、帧率五档、画质低中高自动自定义、FPS 悬浮窗、天气五档、小电车载具（模块预研完成，M3 集成）
 - 多 Agent 分工与 AGENTS.md 入库；B 玩家/触屏、C NPC/室内、D CI 预研完成（workflow 待 M5 修正后入库，避免提前触发构建）
 - M3 集成：玩家步行/疾跑/跳跃/飞行+触屏摇杆拖动视角；14 栋建筑可进入（楼梯/走廊/教室宿舍食堂场馆室内，室内批次不投影）；设置页帧率五档、画质低中高自动自定义逐项、天气五档、FPS 悬浮窗，全部即时生效持久化；小电车生成/驾驶/下车/车灯，与飞行互斥；NPC 路人 40 人上限随画质档显隐（红白/蓝黑校服）
-- 现成模型按 ASSETS.md 调研结论集成：Kenney CC0 橡树（MultiMesh 批处理，密度随画质）与轿车（停车场），来源见 ATTRIBUTION.md；小电车无合适 CC0 模型继续程序化；Quaternius QAL 模型不入仓
+- 现成模型按 ASSETS.md 调研结论集成：Kenney CC0 橡树（MultiMesh 批处理，密度随画质）与轿车（停车场），来源见 LICENSES.md；小电车无合适 CC0 模型继续程序化；Quaternius QAL 模型不入仓

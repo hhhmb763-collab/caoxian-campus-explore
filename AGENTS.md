@@ -14,9 +14,9 @@
 | 角色 | 职责 | 文件所有权 |
 |---|---|---|
 | 主 Agent | 只与用户交流、规划、委派、汇报，**不写代码** | — |
-| 协调 Agent | 统筹集成、定接口、headless 校验、提交推送、里程碑汇报 | `scripts/main.gd`、`scripts/campus.gd`、`scripts/wb.gd`、`scripts/settings.gd`、`scripts/perf_overlay.gd`、`data/campus.json`、README/CHANGELOG/AGENTS.md |
-| 子 Agent B | 玩家控制 + 触屏 UI + 设置页（帧率五档、画质低/中/高/自动/自定义、FPS 悬浮窗开关） | `scripts/player.gd`、`scripts/joystick.gd`、`scripts/hud.gd`、`scripts/settings_panel.gd`、`scripts/map_panel.gd`、`scripts/minimap.gd` |
-| 子 Agent C | NPC 路人 + 建筑室内生成 | `scripts/npc.gd`、`scripts/interior.gd`、`data/dialogue.json` |
+| 协调 Agent | 统筹集成、定接口、headless 校验、提交推送、里程碑汇报 | `scripts/world/main.gd`、`scripts/world/campus.gd`、`scripts/world/wb.gd`、`scripts/systems/settings.gd`、`scripts/ui/perf_overlay.gd`、`data/campus.json`、README/CHANGELOG/AGENTS.md |
+| 子 Agent B | 玩家控制 + 触屏 UI + 设置页（帧率五档、画质低/中/高/自动/自定义、FPS 悬浮窗开关） | `scripts/player/player.gd`、`scripts/player/joystick.gd`、`scripts/ui/hud.gd`、`scripts/ui/settings_panel.gd`、`scripts/ui/map_panel.gd`、`scripts/ui/minimap.gd` |
+| 子 Agent C | NPC 路人 + 建筑室内生成 | `scripts/systems/npc.gd`、`scripts/world/interior.gd`、`data/dialogue.json` |
 | 子 Agent D | 云端构建 CI + 安卓导出预设 | `.github/workflows/build-android.yml`、`export_presets.cfg`、`docs/ci-notes.md` |
 | 素材分析 Agent | 卫星图/航拍视频加密抽帧量算，产出建模参考 | 仓库外 `~/workspace/caoxian-campus-reference/REFERENCE.md`（副本 `docs/reference.md`） |
 | 兼容研究 Agent | 芯片/系统/渲染兼容与性能分档研究 | 仓库外 `~/workspace/caoxian-campus-reference/COMPATIBILITY.md`（副本 `docs/compatibility.md`） |
@@ -28,7 +28,7 @@
 - [x] **M1** 素材核对 + 真实尺寸（427×326m，19 个建筑/场地量算坐标表）
 - [x] **M2** 公开仓库 + 引擎无关数据表 + Godot 工程骨架（数据驱动生成建筑/道路/操场/广场，headless 校验通过）
 - [x] **M3** 玩家控制 + 建筑可进入 + 设置页 + 功能包（地图传送/导航、昼夜手电、拍照、小地图指南针、默认第三人称+校服换装、打卡、NPC 随机互动、小电车、天气五档）已集成，headless+截图校验通过，真机待测
-- [ ] **M4** 细节（校门塔楼/红石碑、操场看台五环墙、主楼顶红字、路灯道具；NPC 与树木已提前集成）
+- [ ] **M4** 精细化还原专项（用户反馈粗糙像塑料）：视觉样板已完成一轮（程序化纹理/配色去饱和/光照校准/立面分格/地标/地面道具），对照航拍迭代中；APK 发布前完成
 - [ ] **M5** 云端构建工作流 + Release APK + 验证交付
   - 预研已完成待修正：D 的 workflow/preset（须按 COMPATIBILITY.md 升级 Godot ≥4.5 模板、minSdk=31、16KB 对齐校验）
 
@@ -78,7 +78,22 @@
 - 报告区分**已验证 / 未验证**：真机手感、触屏多点、帧率表现须用户真机测，未测不宣称已实测。
 - 中文楼名牌/招牌用系统字体（Noto Sans CJK SC 等 fallback），不打包字体文件。
 
-## 6. 更新规则
+## 6. 目录规范（后续 Agent 严格遵守）
+
+```
+scenes/            主场景（main.tscn）
+scripts/player/    玩家控制、虚拟摇杆
+scripts/ui/        HUD、设置页、地图、小地图、FPS 悬浮窗
+scripts/world/     主集成、校园生成、批处理建模、室内、地标
+scripts/systems/   天气、载具、NPC、设置数据
+data/              campus.json、dialogue.json 等数据（引擎无关）
+assets/models/     现成 GLB 模型；assets/textures/ 贴图；assets/audio/ 音频
+docs/              reference/compatibility/assets/ci-notes 与截图
+根目录只留：project.godot、export_presets.cfg、icon.svg、README.md、AGENTS.md、REQUIREMENTS.md、IMPLEMENTED.md、CHANGELOG.md、LICENSES.md、.gitignore
+```
+新文件按职责归入对应目录，命名 snake_case；移动文件用 `git mv` 保历史并同步更新引用路径。
+
+## 7. 更新规则
 
 - 规格变更、里程碑完成、用户新要求落地时，同步更新本文件对应章节与第 3 节勾选状态，提交说明注明「更新 AGENTS.md」。
 - **三文件同步**：用户新要求先记 `REQUIREMENTS.md`，实现后更新 `IMPLEMENTED.md`（实现方式/验证情况/所在文件，不得把未做的写成已做）与本文件进度，三文件随代码提交同步。

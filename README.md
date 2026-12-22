@@ -26,9 +26,9 @@ v0.1.0 先按已有卫星图与视频素材交付可玩版，后续按实景照�
 
 ```
 data/campus.json      引擎无关布局数据（建筑/道路/场地/颜色/出生点，真实米制）
-scripts/campus.gd     读 JSON 重建校园（Godot 生成逻辑）
-scripts/wb.gd         批处理建模工具（MultiMesh 合批 + 碰撞）
-scripts/main.gd       环境光照 + 相机（M3 起为玩家控制）
+scripts/world/campus.gd     读 JSON 重建校园（Godot 生成逻辑）
+scripts/world/wb.gd         批处理建模工具（MultiMesh 合批 + 碰撞）
+scripts/world/main.gd       环境光照 + 相机（M3 起为玩家控制）
 ```
 
 坐标约定：原点 = 校园中心，`x` 向东为正，`z` 向南为正（北 = `-z`），`y` 向上，单位 = 米。建筑 `x/z` 为中心点，`w` 为东西向长度，`d` 为南北向进深。改建筑位置/尺寸/层数只需改 `data/campus.json`，不用动代码。

@@ -90,17 +90,43 @@ static func sign_label(text: String, pos: Vector3, height_m: float, color: Color
 	l.rotation.y = yaw
 	_parent.add_child(l)
 
+static var _noise_tex: ImageTexture
+
+## 程序化细节纹理：细噪声 + 铺装格线（灰度，乘顶点色），三平面映射避免拉伸
+static func _detail_texture() -> ImageTexture:
+	if _noise_tex != null:
+		return _noise_tex
+	var size := 256
+	var img := Image.create(size, size, false, Image.FORMAT_RGB8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261222
+	for y in size:
+		for x in size:
+			var n := rng.randf_range(-0.055, 0.055)
+			var blotch := sin(x * 0.045) * cos(y * 0.038) * 0.028
+			var v := clampf(0.965 + n + blotch, 0.82, 1.0)
+			if x % 64 == 0 or y % 64 == 0:
+				v *= 0.88 # 铺装/墙面分格线
+			img.set_pixel(x, y, Color(v, v, v * 0.995))
+	_noise_tex = ImageTexture.create_from_image(img)
+	return _noise_tex
+
 static func _material(kind: String) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.vertex_color_use_as_albedo = true
 	m.albedo_color = Color.WHITE
-	m.roughness = 0.92
+	m.roughness = 0.94
 	m.metallic = 0.0
+	if kind in ["box", "inbox", "cyl"]:
+		m.albedo_texture = _detail_texture()
+		m.uv1_triplanar = true
+		m.uv1_scale = Vector3(0.55, 0.55, 0.55)
+		m.roughness_texture = _detail_texture()
 	if kind == "glass":
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		m.albedo_color = Color(1, 1, 1, 0.62)
-		m.roughness = 0.15
-		m.metallic = 0.35
+		m.albedo_color = Color(0.92, 0.97, 1.0, 0.58)
+		m.roughness = 0.08
+		m.metallic = 0.65 # 玻璃反光感（反射天空）
 	elif kind == "glow":
 		m.emission_enabled = true
 		m.emission = Color(1, 0.95, 0.85)

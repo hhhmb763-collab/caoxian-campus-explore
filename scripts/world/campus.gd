@@ -52,8 +52,10 @@ static func build(parent: Node3D) -> void:
 				_track(a)
 			"basketball":
 				_basketball(a)
+	_sidewalks()
 	for b in buildings():
 		_building(b)
+	Landmarks.build()
 	_perimeter()
 	_gate_base()
 	_outside()
@@ -86,6 +88,29 @@ static func _road(r: Dictionary) -> void:
 		for i in n:
 			var lz := z - d * 0.5 + 4.0 + i * 8.0
 			WB.box(Vector3(x, 0.16, lz), Vector3(0.25, 0.04, 3.0), col("white"))
+
+static func _sidewalks() -> void:
+	# 主干道人行道 + 路缘石（浅色铺装带）
+	for x in [-88.0, -76.0, 73.0, 85.0]:
+		slab(x, 0, 2.6, 320, 0.17, col("sidewalk"))
+	for z in [-111.0, -99.0]:
+		slab(0, z, 420, 2.6, 0.17, col("sidewalk"))
+	# 校门前斑马线
+	for i in range(7):
+		WB.box(Vector3(-62 + i * 4.0, 0.20, 146), Vector3(2.2, 0.04, 7.0), col("white"))
+	# 宣传栏（广场两侧）+ 长椅/垃圾桶（程序化道具）
+	for i in range(4):
+		var bx := -78.0 if i % 2 == 0 else -14.0
+		var bz := 30.0 + i * 22.0
+		WB.box(Vector3(bx, 1.25, bz), Vector3(0.18, 1.7, 4.6), col("frame"), true)
+		WB.box(Vector3(bx, 1.35, bz), Vector3(0.10, 1.35, 4.2), Color.html("#e8e4d8"))
+		WB.box(Vector3(bx, 2.25, bz), Vector3(0.5, 0.14, 5.0), col("roof"))
+	for i in range(10):
+		var px := -72.0 + (i % 2) * 52.0
+		var pz := 18.0 + i * 9.0
+		WB.box(Vector3(px, 0.48, pz), Vector3(1.9, 0.12, 0.55), col("wood"), true)
+		WB.box(Vector3(px, 0.78, pz - 0.28), Vector3(1.9, 0.5, 0.10), col("wood"))
+		WB.cyl(Vector3(px + 1.5, 0.38, pz), Vector3(0.55, 0.76, 0.55), Color.html("#3f6b4f"), true)
 
 static func _plaza(a: Dictionary) -> void:
 	var x := _f(a["x"])
@@ -227,7 +252,10 @@ static func _building(b: Dictionary) -> void:
 			for i in range(n + 1):
 				var mx := cx - w * 0.5 + i * (w / float(n))
 				WB.box(Vector3(mx, y0 + 1.85, wz + side * 0.08), Vector3(0.18, 1.7, 0.1), col("frame"))
-			# 深蓝檐口条
+			# 窗带横档 + 窗台（立面分格细化）
+			WB.box(Vector3(cx, y0 + 1.85, wz + side * 0.10), Vector3(w, 0.12, 0.12), col("frame"))
+			WB.box(Vector3(cx, y0 + 0.95, wz + side * 0.14), Vector3(w + 0.2, 0.14, 0.42), col("sidewalk"))
+			# 深蓝檐口条（楼层腰线）
 			WB.box(Vector3(cx, y0 + fh - 0.22, wz + side * 0.12), Vector3(w + 0.4, 0.45, 0.5), col("roof"))
 		# 侧墙（实墙 + 小窗带）
 		for side in [-1.0, 1.0]:
@@ -273,11 +301,29 @@ static func _building(b: Dictionary) -> void:
 					WB.box_rot(Vector3(px, ry + 0.55, pz), Vector3(5.6, 0.12, 3.4), Color.html("#1d3557"), Vector3(deg_to_rad(-14), 0, 0))
 		WB.box(Vector3(cx - w * 0.32, ry + 1.3, cz), Vector3(7, 2.6, 6), wall, true)
 		WB.box(Vector3(cx - w * 0.32, ry + 2.75, cz), Vector3(7.6, 0.3, 6.6), col("roof"))
+	# 接触阴影裙边（烘焙式 AO 感）+ 四角立柱收边（倒角感）
+	slab(cx, cz, w + 5.5, d + 5.5, 0.10, Color(0.16, 0.17, 0.15, 1), false, 0.06)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			WB.box(Vector3(cx + sx * (w * 0.5 - 0.1), 0.35 + height * 0.5, cz + sz * (d * 0.5 - 0.1)),
+				Vector3(0.55, height, 0.55), col("sidewalk"))
+	# 空调外机（南立面确定性分布，控制数量）
+	if type in ["teaching", "training", "dorm", "main"]:
+		var ac_n := int(w / 9.0)
+		for i in ac_n:
+			for f in range(1, floors):
+				if (i * 7 + f * 3) % 3 == 0:
+					WB.box(Vector3(cx - w * 0.5 + 5.0 + i * 9.0, 0.35 + f * fh + 0.55, cz + s * (d * 0.5 + 0.35)),
+						Vector3(0.95, 0.7, 0.55), Color.html("#c8cbc9"))
 	# 入口台阶 + 雨棚
 	var fz := cz + s * (d * 0.5)
 	for i in range(3):
 		WB.box(Vector3(cx, 0.12 + i * 0.12, fz + s * (2.2 - i * 0.7)), Vector3(10, 0.24, 1.4), Color.html("#c4c1b6"), true)
 	WB.box(Vector3(cx, 3.9, fz + s * 1.6), Vector3(11, 0.3, 3.6), col("roof"), true)
+	# 入口玻璃门（分格门扇）
+	for i in range(-2, 3):
+		WB.box(Vector3(cx + i * 1.05, 1.55, fz - s * 0.1), Vector3(0.95, 2.9, 0.12), col("glass_dark"), true, 0, "glass")
+		WB.box(Vector3(cx + i * 1.05, 1.55, fz + s * 0.02), Vector3(0.08, 2.9, 0.08), col("frame"))
 	for lr in [-1.0, 1.0]:
 		WB.cyl(Vector3(cx + lr * 4.8, 1.95, fz + s * 3.0), Vector3(0.35, 3.9, 0.35), col("frame"), true)
 	if type == "hall":

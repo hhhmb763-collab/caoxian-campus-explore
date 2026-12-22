@@ -88,25 +88,31 @@ func _setup_environment() -> void:
 	_env = Environment.new()
 	var sky := Sky.new()
 	_sky_mat = ProceduralSkyMaterial.new()
-	_sky_mat.sky_top_color = Color(0.25, 0.5, 0.9)
-	_sky_mat.sky_horizon_color = Color(0.75, 0.85, 0.95)
+	_sky_mat.sky_top_color = Color(0.32, 0.52, 0.78)
+	_sky_mat.sky_horizon_color = Color(0.78, 0.84, 0.90)
 	_sky_mat.ground_bottom_color = Color(0.35, 0.42, 0.35)
 	_sky_mat.ground_horizon_color = Color(0.75, 0.85, 0.95)
 	sky.sky_material = _sky_mat
 	_env.sky = sky
 	_env.background_mode = Environment.BG_SKY
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	_env.ambient_light_energy = 0.4
+	_env.ambient_light_energy = 0.32
 	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	_env.fog_enabled = true
 	_env.fog_light_color = Color(0.78, 0.86, 0.94)
-	_env.fog_density = 0.00012
+	_env.fog_density = 0.00035
+	_env.tonemap_exposure = 0.92
+	_env.adjustment_enabled = true
+	_env.adjustment_saturation = 0.88
+	_env.adjustment_contrast = 1.04
 	we.environment = _env
 	add_child(we)
 	_sun = DirectionalLight3D.new()
 	_sun.rotation_degrees = Vector3(-52, -35, 0)
-	_sun.light_energy = 1.0
+	_sun.light_energy = 1.12
+	_sun.light_color = Color(1.0, 0.96, 0.88)
 	_sun.shadow_enabled = true
+	_sun.shadow_blur = 1.6
 	_sun.directional_shadow_max_distance = 700.0
 	add_child(_sun)
 
@@ -152,9 +158,16 @@ func _setup_trees() -> void:
 		spots.append(Vector3(-12, 0, z))
 	for z in range(-30, 121, 20):
 		spots.append(Vector3(78, 0, z))
+	# Kenney 橡树叶色偏青绿，按航拍校准为灰绿（逐 surface 改材质，保留树干色）
+	var tree_mesh: Mesh = (got[0] as Mesh).duplicate()
+	for si in tree_mesh.get_surface_count():
+		var sm := StandardMaterial3D.new()
+		sm.roughness = 0.95
+		sm.albedo_color = Color.html("#527a48") if si == 0 else Color.html("#6b4a33")
+		tree_mesh.surface_set_material(si, sm)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = got[0]
+	mm.mesh = tree_mesh
 	mm.instance_count = spots.size()
 	for i in spots.size():
 		var s: float = 4.4 + float((i * 37) % 10) * 0.18
@@ -163,8 +176,7 @@ func _setup_trees() -> void:
 	_trees = MultiMeshInstance3D.new()
 	_trees.name = "Trees"
 	_trees.multimesh = mm
-	if got[1] != null:
-		_trees.material_override = got[1]
+	# 不覆盖材质：保留 GLB 自带贴图材质（覆盖会丢贴图变纯色）
 	add_child(_trees)
 	_tree_total = spots.size()
 	# 树干碰撞（少量静态盒）
