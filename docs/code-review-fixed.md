@@ -39,3 +39,10 @@
 ## 优化（CR-45~CR-65）
 
 本期未做，排期下期并在 Release 说明标注已知问题：全校批次剔除、阴影分档、树密度碰撞同步、粒子真缩放、每帧分配、纹理 mipmap/triplanar、draw call 口径、日志写盘节流、夜晚玻璃随机亮灭、glow 颜色、拍照连拍覆盖、校服一致性、天气快捷按钮、Label3D 背面镜像、WB 碰撞近似、目录命名偏差、资产许可三缺口、IMPLEMENTED 表格、版本号校验（workflow 已加正则）、固定横屏方向。
+
+## M5 构建记录（2026-12-22）
+
+- main 构建 run 51082896324 成功（3m35s，首次缓存未命中）；tag v0.1.0 构建 run 51083791204 成功（1m36s，Godot/SDK/Gradle/导入缓存全命中，下载步骤跳过）。
+- CI 断言全过：包名、versionName 0.1.0/versionCode 100、minSdk 31、targetSdk 35、仅 arm64-v8a、INTERNET、log_config.cfg 入包、docs 截图未入包、ELF LOAD ≥16KB、zipalign -P 16、apksigner 验证。
+- Release：https://github.com/hhhmb763-collab/caoxian-campus-explore/releases/tag/v0.1.0 ，APK 77,025,474 字节，附 SHA256SUMS。
+- 构建中修复：ANDROID_HOME/ANDROID_SDK_ROOT 双路径冲突；aapt2 断言标签 minSdkVersion。
