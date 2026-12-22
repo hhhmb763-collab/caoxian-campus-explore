@@ -196,7 +196,8 @@ jobs:
           GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          export ANDROID_HOME="$HOME/android-sdk" ANDROID_SDK_ROOT="$HOME/android-sdk"
+          export ANDROID_HOME="$HOME/android-sdk"
+          unset ANDROID_SDK_ROOT
           GODOT="$HOME/godot/Godot_v${GODOT_RELEASE}_linux.x86_64"
           mkdir -p build
           "$GODOT" --headless --path . --install-android-build-template \
