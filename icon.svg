@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
+  <rect width="192" height="192" rx="28" fill="#7db3e8"/>
+  <rect x="0" y="150" width="192" height="42" fill="#5da85f"/>
+  <rect x="36" y="62" width="120" height="92" fill="#e8e6e1"/>
+  <polygon points="26,64 96,28 166,64" fill="#2e4a7a"/>
+  <rect x="84" y="112" width="24" height="42" fill="#3a5a8c"/>
+  <g fill="#9fc4e8">
+    <rect x="48" y="78" width="16" height="14"/><rect x="72" y="78" width="16" height="14"/>
+    <rect x="104" y="78" width="16" height="14"/><rect x="128" y="78" width="16" height="14"/>
+    <rect x="48" y="102" width="16" height="14"/><rect x="128" y="102" width="16" height="14"/>
+  </g>
+  <rect x="93" y="8" width="4" height="26" fill="#888"/>
+  <polygon points="97,8 122,14 97,21" fill="#d92b2b"/>
+</svg>

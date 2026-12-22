@@ -1,0 +1,148 @@
+class_name WB
+extends RefCounted
+## World Builder: 整个静态校园用 MultiMesh 批处理渲染（几种材质 = 几个 draw call），
+## 碰撞形状挂在同一个 StaticBody3D 下。1 单位 = 1 米。
+
+static var _parent: Node3D
+static var _body: StaticBody3D
+static var _batches: Dictionary = {} # kind -> {"t": Array[Transform3D], "c": Array[Color]}
+static var _shape_cache: Dictionary = {}
+static var _font: SystemFont
+
+static func system_font() -> SystemFont:
+	if _font == null:
+		_font = SystemFont.new()
+		_font.font_names = PackedStringArray(["Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "sans-serif"])
+	return _font
+
+static func begin(parent: Node3D) -> void:
+	_parent = parent
+	_batches.clear()
+	_shape_cache.clear()
+	_body = StaticBody3D.new()
+	_body.name = "WorldCollision"
+	parent.add_child(_body)
+
+static func _add(kind: String, pos: Vector3, size: Vector3, color: Color, rot: Vector3, collide: bool) -> void:
+	if not _batches.has(kind):
+		_batches[kind] = {"t": [], "c": []}
+	var basis := Basis.from_euler(rot).scaled(size)
+	_batches[kind]["t"].append(Transform3D(basis, pos))
+	_batches[kind]["c"].append(color)
+	if collide:
+		var key := "%s|%s|%s" % [snappedf(size.x, 0.01), snappedf(size.y, 0.01), snappedf(size.z, 0.01)]
+		var shape: BoxShape3D
+		if _shape_cache.has(key):
+			shape = _shape_cache[key]
+		else:
+			shape = BoxShape3D.new()
+			shape.size = size
+			_shape_cache[key] = shape
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		cs.transform = Transform3D(Basis.from_euler(rot), pos)
+		_body.add_child(cs)
+
+## 盒子。kind: "box" 不透明 / "glass" 玻璃 / "glow" 自发光
+static func box(pos: Vector3, size: Vector3, color: Color, collide: bool = false, yaw: float = 0.0, kind: String = "box") -> void:
+	_add(kind, pos, size, color, Vector3(0, yaw, 0), collide)
+
+static func box_rot(pos: Vector3, size: Vector3, color: Color, rot: Vector3, collide: bool = false, kind: String = "box") -> void:
+	_add(kind, pos, size, color, rot, collide)
+
+static func cyl(pos: Vector3, size: Vector3, color: Color, collide: bool = false, yaw: float = 0.0) -> void:
+	_add("cyl", pos, size, color, Vector3(0, yaw, 0), collide)
+
+static func sphere(pos: Vector3, size: Vector3, color: Color) -> void:
+	_add("sphere", pos, size, color, Vector3.ZERO, false)
+
+## 朝向相机的楼名牌
+static func label(text: String, pos: Vector3, height_m: float, color: Color = Color.WHITE) -> void:
+	var l := Label3D.new()
+	l.text = text
+	l.font = system_font()
+	l.font_size = 128
+	l.pixel_size = height_m / 128.0
+	l.modulate = color
+	l.outline_size = 16
+	l.outline_modulate = Color(0.08, 0.1, 0.16, 0.9)
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.double_sided = true
+	l.position = pos
+	_parent.add_child(l)
+
+## 固定朝向的招牌字（yaw=0 朝南/+Z，yaw=PI 朝北，yaw=PI/2 朝东，yaw=-PI/2 朝西）
+static func sign_label(text: String, pos: Vector3, height_m: float, color: Color, yaw: float) -> void:
+	var l := Label3D.new()
+	l.text = text
+	l.font = system_font()
+	l.font_size = 128
+	l.pixel_size = height_m / 128.0
+	l.modulate = color
+	l.outline_size = 10
+	l.outline_modulate = Color(0, 0, 0, 0.55)
+	l.double_sided = true
+	l.position = pos
+	l.rotation.y = yaw
+	_parent.add_child(l)
+
+static func _material(kind: String) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.albedo_color = Color.WHITE
+	m.roughness = 0.92
+	m.metallic = 0.0
+	if kind == "glass":
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.albedo_color = Color(1, 1, 1, 0.62)
+		m.roughness = 0.15
+		m.metallic = 0.35
+	elif kind == "glow":
+		m.emission_enabled = true
+		m.emission = Color(1, 0.95, 0.85)
+		m.emission_energy_multiplier = 0.85
+	return m
+
+static func _mesh(kind: String) -> Mesh:
+	match kind:
+		"cyl":
+			var c := CylinderMesh.new()
+			c.top_radius = 0.5
+			c.bottom_radius = 0.5
+			c.height = 1.0
+			c.radial_segments = 14
+			return c
+		"sphere":
+			var s := SphereMesh.new()
+			s.radius = 0.5
+			s.height = 1.0
+			s.radial_segments = 10
+			s.rings = 6
+			return s
+		_:
+			var b := BoxMesh.new()
+			b.size = Vector3.ONE
+			return b
+
+static func finalize() -> void:
+	for kind in _batches.keys():
+		var data: Dictionary = _batches[kind]
+		var transforms: Array = data["t"]
+		var colors: Array = data["c"]
+		if transforms.is_empty():
+			continue
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = _mesh(kind)
+		mm.instance_count = transforms.size()
+		for i in transforms.size():
+			mm.set_instance_transform(i, transforms[i])
+			mm.set_instance_color(i, colors[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "Batch_" + kind
+		mmi.multimesh = mm
+		mmi.material_override = _material(kind)
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if kind == "glass" else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		_parent.add_child(mmi)
+	_batches.clear()
