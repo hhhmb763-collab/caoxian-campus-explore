@@ -234,9 +234,11 @@ static func _building(b: Dictionary) -> void:
 			var wx: float = cx + side * (w * 0.5 - 0.15)
 			WB.box(Vector3(wx, y0 + fh * 0.5, cz), Vector3(0.3, fh, d), wall, true)
 			WB.box(Vector3(wx + side * 0.1, y0 + 1.85, cz), Vector3(0.12, 1.5, d * 0.55), col("glass_dark"), false, 0, "glass")
-	# 楼板（M3 室内/楼梯在此基础上加洞口；M2 先整层封板保证外观与碰撞）
-	for f in range(1, floors):
-		slab(cx, cz, w, d, 0.35 + f * fh, col("floor_in"), true, 0.25)
+	# 室内（M3）：楼板带楼梯洞口/楼梯/隔墙/家具由 Interior 生成，不再整层封板；
+	# 室内批次不投影（WB.no_shadow），避免大量室内实例进阴影图
+	WB.no_shadow = true
+	Interior.build_interior(type, cx, cz, w, d, floors, fh, door_south)
+	WB.no_shadow = false
 	# 屋顶（航拍核对）：教学/实训/宿舍=深蓝坡屋顶（四坡感）；主楼/食堂=平顶+光伏；艺体楼/党校=大平顶+天窗
 	var ry := 0.35 + height
 	if type in ["teaching", "training", "dorm"]:

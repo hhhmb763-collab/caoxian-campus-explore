@@ -8,6 +8,8 @@ static var _body: StaticBody3D
 static var _batches: Dictionary = {} # kind -> {"t": Array[Transform3D], "c": Array[Color]}
 static var _shape_cache: Dictionary = {}
 static var _font: SystemFont
+## 置 true 时 box 批次改入 "inbox"（不投影），供室内生成用，避免 44k 室内实例进阴影图
+static var no_shadow: bool = false
 
 static func system_font() -> SystemFont:
 	if _font == null:
@@ -24,6 +26,8 @@ static func begin(parent: Node3D) -> void:
 	parent.add_child(_body)
 
 static func _add(kind: String, pos: Vector3, size: Vector3, color: Color, rot: Vector3, collide: bool) -> void:
+	if no_shadow and kind == "box":
+		kind = "inbox"
 	if not _batches.has(kind):
 		_batches[kind] = {"t": [], "c": []}
 	var basis := Basis.from_euler(rot).scaled(size)
@@ -143,6 +147,6 @@ static func finalize() -> void:
 		mmi.name = "Batch_" + kind
 		mmi.multimesh = mm
 		mmi.material_override = _material(kind)
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if kind == "glass" else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if kind in ["glass", "inbox"] else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		_parent.add_child(mmi)
 	_batches.clear()

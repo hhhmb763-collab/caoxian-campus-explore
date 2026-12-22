@@ -157,8 +157,28 @@ func _limb(pivot: Vector3, size: Vector3, color: Color, end_color: Color, is_arm
 		_part(node, box, Vector3(0, -0.775, 0.045), Vector3(0.16, 0.09, 0.27), end_color)
 	return node
 
+var _paused: bool = false # 对话中暂停行走
+var _face_target: Vector3 = Vector3.INF
+
+## 对话互动：停下并转身面对目标点；resume 恢复行走
+func pause_and_face(target: Vector3) -> void:
+	_paused = true
+	_face_target = target
+
+func resume_walk() -> void:
+	_paused = false
+	_face_target = Vector3.INF
+
 func _process(delta: float) -> void:
 	if not _built:
+		return
+	if _paused:
+		if _face_target != Vector3.INF:
+			var d := _face_target - position
+			d.y = 0.0
+			if d.length() > 0.05:
+				rotation.y = lerp_angle(rotation.y, atan2(d.x, d.z), minf(1.0, delta * 8.0))
+		_pose(delta, false)
 		return
 	var moving: bool = false
 	if _route.size() >= 2 and _speed > 0.01:

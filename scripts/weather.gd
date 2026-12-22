@@ -18,6 +18,10 @@ const PARAMS := {
 }
 
 var current: String = "sunny"
+## 昼夜系统注入的时间缩放（M3）：日照/环境光乘数与天空压暗，天气 _apply 时叠加
+var time_sun_scale: float = 1.0
+var time_ambient_scale: float = 1.0
+var time_sky_dark: float = 0.0 # 0=白天 1=深夜
 var _sun: DirectionalLight3D
 var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
@@ -104,6 +108,8 @@ func _process(delta: float) -> void:
 	if _blend < 1.0:
 		_blend = minf(1.0, _blend + delta / 3.0)
 		_apply(_lerp_params(_from, _to, smoothstep(0.0, 1.0, _blend)))
+	else:
+		_apply(_to) # 昼夜缩放每帧叠加
 	if _target != null:
 		var p := _target.global_position
 		_rain.global_position = Vector3(p.x, p.y + 28.0, p.z)
@@ -119,18 +125,20 @@ func _process(delta: float) -> void:
 	if _flash > 0.0:
 		_flash = maxf(0.0, _flash - delta * 6.0)
 		var flicker := _flash * (0.7 + 0.3 * sin(Time.get_ticks_msec() * 0.09))
-		_sun.light_energy = float(_current_params()[0]) + flicker * 2.2
-		_env.ambient_light_energy = float(_current_params()[2]) + flicker * 0.9
+		_sun.light_energy = float(_current_params()[0]) * time_sun_scale + flicker * 2.2
+		_env.ambient_light_energy = float(_current_params()[2]) * time_ambient_scale + flicker * 0.9
 
 func _apply(p: Array) -> void:
-	_sun.light_energy = float(p[0])
+	_sun.light_energy = float(p[0]) * time_sun_scale
 	_sun.light_color = p[1]
-	_env.ambient_light_energy = float(p[2])
+	_env.ambient_light_energy = float(p[2]) * time_ambient_scale
 	_env.fog_density = float(p[3])
 	_env.fog_light_color = p[4]
-	_sky_mat.sky_top_color = p[5]
-	_sky_mat.sky_horizon_color = p[6]
-	_sky_mat.ground_horizon_color = p[6]
+	var night_top := Color(0.02, 0.04, 0.10)
+	var night_hor := Color(0.08, 0.10, 0.18)
+	_sky_mat.sky_top_color = (p[5] as Color).lerp(night_top, time_sky_dark)
+	_sky_mat.sky_horizon_color = (p[6] as Color).lerp(night_hor, time_sky_dark)
+	_sky_mat.ground_horizon_color = (p[6] as Color).lerp(night_hor, time_sky_dark)
 	var density: float = [0.0, 0.55, 1.0][_quality] # 低档关粒子只留雾效，中档减半
 	_rain.amount_ratio = clampf(float(p[7]) * density, 0.0, 1.0)
 	_rain.emitting = _rain.amount_ratio > 0.01

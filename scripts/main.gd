@@ -1,81 +1,909 @@
 extends Node3D
-## M2 骨架：生成校园 + 环境光照 + 俯瞰相机。
-## M3 将替换为玩家控制（步行/飞行/触屏摇杆），M4 加 NPC 与细节。
+## M3 主集成：校园生成（含室内）+ 玩家（步行/飞行/触屏）+ 设置页
+## （帧率五档/画质自定义/天气五档/FPS 悬浮窗）+ 小电车 + NPC 路人 + 现成模型道具。
+## 坐标约定见 AGENTS.md：原点校园中心，x 东、z 南，1 单位 = 1 米。
 
-var _camera: Camera3D
-var _orbit_angle := 0.0
+var _settings: GameSettings
+var _player: Player
+var _hud: HUD
+var _panel: SettingsPanel
+var _perf: PerfOverlay
+var _weather: WeatherSystem
+var _bike: EBike
+var _sun: DirectionalLight3D
+var _env: Environment
+var _sky_mat: ProceduralSkyMaterial
+var _npcs: Array[NPC] = []
+var _trees: MultiMeshInstance3D
+var _tree_total: int = 0
+var _btn_spawn: Button
+var _btn_drive: Button
+var _btn_exit: Button
+var _btn_light: Button
+var _loc_timer: float = 0.0
+var _map: MapPanel
+var _minimap: Minimap
+# 昼夜：hour 0-24，auto 时 1 游戏小时 = 60 秒
+var _hour: float = 10.0
+var _time_auto: bool = false
+var _btn_time: Button
+var _flashlight: SpotLight3D
+var _lamp_mat: StandardMaterial3D
+var _glass_mat: StandardMaterial3D
+# 视角/校服
+var _third_person: bool = true # 默认第三人称
+var _uniform: int = 0 # 0红白 1蓝黑
+var _body: Node3D
+var _body_top: MeshInstance3D
+var _body_sleeve_l: MeshInstance3D
+var _body_sleeve_r: MeshInstance3D
+var _spring: SpringArm3D
+# 导航
+var _nav_target: Vector3 = Vector3.INF
+var _nav_name: String = ""
+var _nav_arrow: MeshInstance3D
+var _nav_label: Label
+# 打卡
+var _checkins: Dictionary = {}
+# NPC 随机互动：约25%可互动（头顶!），其余纯路人
+var _talkable: Array[NPC] = []
+var _talk_cooldown: Dictionary = {}
+var _talk_near: NPC
+var _talking: NPC
+var _btn_talk: Button
+var _dialog_panel: PanelContainer
+var _dialog_label: Label
+var _dialogue: Dictionary = {}
+var _toast: Label
+var _toast_timer: float = 0.0
+const CHECKIN_POINTS := [
+	["校门", -50.0, 148.0], ["中央广场", -46.0, 58.0], ["主楼", -46.0, 26.0],
+	["400m操场", 86.0, 47.0], ["篮球场", 137.0, -34.0], ["教学楼1", 33.0, 123.0],
+	["实训楼1", -133.0, 119.0], ["食堂", -46.0, -111.0], ["艺体楼", 33.0, -26.0],
+	["党校", -133.0, -26.0],
+]
 
 func _ready() -> void:
+	_settings = GameSettings.new()
+	_settings.load_settings()
 	_setup_environment()
 	Campus.build(self)
-	_setup_camera()
-	_setup_hud()
-	print("[M2] campus built: buildings=", Campus.buildings().size(),
-		" areas=", Campus.areas().size(),
+	_setup_props()
+	_setup_player()
+	_setup_weather()
+	_setup_npcs()
+	_setup_talkable()
+	_setup_bike()
+	_setup_extras()
+	_setup_ui()
+	_apply_settings()
+	print("[M3] campus built: buildings=", Campus.buildings().size(),
+		" areas=", Campus.areas().size(), " npcs=", _npcs.size(),
 		" nodes=", get_tree().get_node_count())
-	if "--screenshot" in OS.get_cmdline_user_args():
-		await get_tree().create_timer(1.5).timeout
-		var img := get_viewport().get_texture().get_image()
-		img.save_png("/tmp/campus_m2.png")
-		print("[M2] screenshot saved")
-		get_tree().quit()
+	_maybe_screenshot()
 
+# ---------------------------------------------------------------- 环境
 func _setup_environment() -> void:
 	var we := WorldEnvironment.new()
-	var env := Environment.new()
+	_env = Environment.new()
 	var sky := Sky.new()
-	var mat := ProceduralSkyMaterial.new()
-	mat.sky_top_color = Color(0.25, 0.5, 0.9)
-	mat.sky_horizon_color = Color(0.75, 0.85, 0.95)
-	mat.ground_bottom_color = Color(0.35, 0.42, 0.35)
-	mat.ground_horizon_color = Color(0.75, 0.85, 0.95)
-	sky.sky_material = mat
-	env.sky = sky
-	env.background_mode = Environment.BG_SKY
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.4
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env.fog_enabled = true
-	env.fog_light_color = Color(0.78, 0.86, 0.94)
-	env.fog_density = 0.00012
-	we.environment = env
+	_sky_mat = ProceduralSkyMaterial.new()
+	_sky_mat.sky_top_color = Color(0.25, 0.5, 0.9)
+	_sky_mat.sky_horizon_color = Color(0.75, 0.85, 0.95)
+	_sky_mat.ground_bottom_color = Color(0.35, 0.42, 0.35)
+	_sky_mat.ground_horizon_color = Color(0.75, 0.85, 0.95)
+	sky.sky_material = _sky_mat
+	_env.sky = sky
+	_env.background_mode = Environment.BG_SKY
+	_env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	_env.ambient_light_energy = 0.4
+	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	_env.fog_enabled = true
+	_env.fog_light_color = Color(0.78, 0.86, 0.94)
+	_env.fog_density = 0.00012
+	we.environment = _env
 	add_child(we)
+	_sun = DirectionalLight3D.new()
+	_sun.rotation_degrees = Vector3(-52, -35, 0)
+	_sun.light_energy = 1.0
+	_sun.shadow_enabled = true
+	_sun.directional_shadow_max_distance = 700.0
+	add_child(_sun)
 
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-52, -35, 0)
-	sun.light_energy = 1.0
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 700.0
-	add_child(sun)
+# ---------------------------------------------------------------- 现成模型道具（Kenney CC0，见 ATTRIBUTION.md）
+func _setup_props() -> void:
+	_setup_trees()
+	_setup_cars()
 
-func _setup_camera() -> void:
-	_camera = Camera3D.new()
-	_camera.fov = 60.0
-	_camera.far = 1200.0
-	add_child(_camera)
-	_update_camera(0.0)
+## 提取 GLB 内第一个 MeshInstance3D 的网格与材质（用于 MultiMesh 批处理）
+func _glb_mesh(path: String) -> Array:
+	var scene: PackedScene = load(path)
+	if scene == null:
+		push_warning("模型加载失败: " + path)
+		return []
+	var inst: Node = scene.instantiate()
+	var found: Array = []
+	var stack: Array[Node] = [inst]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			found = [mi.mesh, mi.get_surface_override_material(0)]
+			break
+		for c in n.get_children():
+			stack.append(c)
+	inst.free()
+	return found
 
-func _process(delta: float) -> void:
-	_orbit_angle += delta * 0.03
-	_update_camera(_orbit_angle)
+func _setup_trees() -> void:
+	var got := _glb_mesh("res://assets/models/kenney-tree-oak.glb")
+	if got.is_empty():
+		return
+	# 沿主干道/广场/操场边布树（避开建筑与道路中心），Kenney 橡树高约1.23m，×5≈6m
+	var spots: Array[Vector3] = []
+	for z in range(-150, 151, 18):
+		spots.append(Vector3(-88, 0, z))
+		spots.append(Vector3(85, 0, z))
+	for x in range(-200, 201, 20):
+		spots.append(Vector3(x, 0, -97))
+		spots.append(Vector3(x, 0, 120))
+	for z in range(20, 101, 16):
+		spots.append(Vector3(-80, 0, z))
+		spots.append(Vector3(-12, 0, z))
+	for z in range(-30, 121, 20):
+		spots.append(Vector3(78, 0, z))
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = got[0]
+	mm.instance_count = spots.size()
+	for i in spots.size():
+		var s: float = 4.4 + float((i * 37) % 10) * 0.18
+		var basis := Basis(Vector3.UP, float(i) * 1.7).scaled(Vector3.ONE * s)
+		mm.set_instance_transform(i, Transform3D(basis, spots[i]))
+	_trees = MultiMeshInstance3D.new()
+	_trees.name = "Trees"
+	_trees.multimesh = mm
+	if got[1] != null:
+		_trees.material_override = got[1]
+	add_child(_trees)
+	_tree_total = spots.size()
+	# 树干碰撞（少量静态盒）
+	var body := StaticBody3D.new()
+	body.name = "TreeCollision"
+	add_child(body)
+	var shape := CylinderShape3D.new()
+	shape.radius = 0.35
+	shape.height = 3.0
+	for p in spots:
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		cs.position = p + Vector3(0, 1.5, 0)
+		body.add_child(cs)
 
-func _update_camera(angle: float) -> void:
-	# M2 俯瞰：绕校园中心缓慢环绕，验证整体布局与真实比例
-	var radius := 330.0
-	var pos := Vector3(sin(angle) * radius, 190.0, cos(angle) * radius)
-	_camera.position = pos
-	_camera.look_at(Vector3(0, 0, 0), Vector3.UP)
+func _setup_cars() -> void:
+	# 停车场停几辆 Kenney 轿车（长约2.55m ×1.8 ≈ 4.6m），带盒碰撞
+	var scene: PackedScene = load("res://assets/models/kenney-sedan.glb")
+	if scene == null:
+		return
+	var body := StaticBody3D.new()
+	body.name = "CarCollision"
+	add_child(body)
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(1.8, 1.5, 4.6)
+	var xs := [-70.0, -58.0, -34.0, -22.0]
+	for i in xs.size():
+		var car: Node3D = scene.instantiate()
+		car.scale = Vector3.ONE * 1.8
+		car.position = Vector3(xs[i], 0.16, -72.0 if i % 2 == 0 else -44.0)
+		car.rotation.y = PI if i % 2 == 0 else 0.0
+		add_child(car)
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		cs.position = car.position + Vector3(0, 0.75, 0)
+		body.add_child(cs)
 
-func _setup_hud() -> void:
+# ---------------------------------------------------------------- 玩家/天气/NPC/载具
+func _setup_player() -> void:
+	_player = Player.new()
+	_player.name = "Player"
+	add_child(_player)
+	var spawn: Dictionary = Campus.data().get("spawn", {"x": -50, "z": 152, "yaw_deg": 0})
+	_player.setup(Vector3(float(spawn["x"]), 0.3, float(spawn["z"])), float(spawn.get("yaw_deg", 0)))
+
+func _setup_weather() -> void:
+	_weather = WeatherSystem.new()
+	_weather.name = "Weather"
+	add_child(_weather)
+	_weather.setup(_sun, _env, _sky_mat)
+	_weather.set_target(_player)
+	if _settings.weather != "sunny":
+		_weather.set_weather(_settings.weather)
+
+func _npc_routes() -> Array:
+	# 巡逻路线（广场/主干道/宿舍前/操场边/校门轴线），y=0
+	return [
+		[Vector3(-70, 0, 100), Vector3(-22, 0, 100), Vector3(-22, 0, 24), Vector3(-70, 0, 24)],
+		[Vector3(-82, 0, 140), Vector3(-82, 0, -100)],
+		[Vector3(79, 0, 140), Vector3(79, 0, -100)],
+		[Vector3(-190, 0, -105), Vector3(190, 0, -105)],
+		[Vector3(88, 0, 125), Vector3(170, 0, 125), Vector3(170, 0, -30), Vector3(88, 0, -30)],
+		[Vector3(-50, 0, 150), Vector3(-46, 0, 30)],
+		[Vector3(-190, 0, -30), Vector3(60, 0, -30)],
+		[Vector3(-11, 0, 120), Vector3(-11, 0, -100)],
+	]
+
+func _setup_npcs() -> void:
+	var routes := _npc_routes()
+	var total := 40
+	for i in total:
+		var route: Array = routes[i % routes.size()]
+		# 沿路线错开起点，避免扎堆
+		var seg: int = i % route.size()
+		var a: Vector3 = route[seg]
+		var b: Vector3 = route[(seg + 1) % route.size()]
+		var start: Vector3 = a.lerp(b, float((i * 29) % 10) / 10.0)
+		var shifted: Array = [start]
+		for k in range(1, route.size() + 1):
+			shifted.append(route[(seg + k) % route.size()])
+		var npc := NPC.new()
+		add_child(npc)
+		npc.setup(shifted, 1.05 + float(i % 5) * 0.11, i % 2, float(i) * 0.83)
+		_npcs.append(npc)
+
+func _setup_bike() -> void:
+	_bike = EBike.new()
+	_bike.name = "EBike"
+	_bike.visible = false
+	add_child(_bike)
+	_bike.driving_changed.connect(_on_driving_changed)
+
+# ---------------------------------------------------------------- UI
+func _setup_ui() -> void:
+	_hud = HUD.new()
+	add_child(_hud)
+	_hud.bind_player(_player)
+	_bike.set_joystick(_hud.joystick)
+	_perf = PerfOverlay.new()
+	add_child(_perf)
+	_perf.bind(_player, _settings)
+	_panel = SettingsPanel.new()
+	add_child(_panel)
+	_panel.bind(_settings)
+	_panel.fps_changed.connect(func(v: int) -> void:
+		_settings.set_fps(v)
+		_panel.bind(_settings))
+	_panel.quality_mode_changed.connect(func(m: int) -> void:
+		_settings.set_quality_mode(m, get_viewport())
+		_apply_settings()
+		_panel.bind(_settings))
+	_panel.custom_param_changed.connect(func(key: String, value: Variant) -> void:
+		_settings.set_custom_param(key, value, get_viewport())
+		_apply_settings()
+		_panel.bind(_settings))
+	_panel.perf_overlay_toggled.connect(func(on: bool) -> void:
+		_settings.perf_overlay = on
+		_settings.save_settings()
+		_perf.visible = on
+		_panel.bind(_settings))
+	_panel.weather_changed.connect(func(name: String) -> void:
+		_settings.weather = name
+		_settings.save_settings()
+		_weather.set_weather(name)
+		_panel.bind(_settings))
+	_map = MapPanel.new()
+	add_child(_map)
+	_map.bind_player(_player)
+	_map.teleport_requested.connect(_on_teleport)
+	_map.navigate_requested.connect(func(n: String, pos: Vector3) -> void:
+		_nav_name = n
+		_nav_target = pos
+		_show_toast("导航到「%s」，跟随箭头" % n))
+	_minimap = Minimap.new()
+	add_child(_minimap)
+	_minimap.bind_player(_player)
+	_setup_bike_buttons()
+	_setup_side_buttons()
+
+func _bike_button(text: String, right: float, bottom: float) -> Button:
+	var btn := Button.new()
+	btn.text = text
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.anchor_left = 1.0
+	btn.anchor_top = 1.0
+	btn.anchor_right = 1.0
+	btn.anchor_bottom = 1.0
+	btn.offset_left = right - 88
+	btn.offset_top = bottom - 64
+	btn.offset_right = right
+	btn.offset_bottom = bottom
+	btn.add_theme_font_override("font", WB.system_font())
+	btn.add_theme_font_size_override("font_size", 22)
+	btn.add_theme_color_override("font_color", Color.WHITE)
+	btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(0.05, 0.08, 0.12, 0.55)
+	s.corner_radius_top_left = 18
+	s.corner_radius_top_right = 18
+	s.corner_radius_bottom_left = 18
+	s.corner_radius_bottom_right = 18
+	s.border_color = Color(1, 1, 1, 0.35)
+	s.border_width_left = 2
+	s.border_width_top = 2
+	s.border_width_right = 2
+	s.border_width_bottom = 2
+	btn.add_theme_stylebox_override("normal", s)
+	btn.add_theme_stylebox_override("hover", s)
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	return btn
+
+func _setup_bike_buttons() -> void:
 	var layer := CanvasLayer.new()
+	layer.layer = 11
 	add_child(layer)
-	var label := Label.new()
-	label.text = "曹县高级技工学校 · 校园探索 M2 骨架（数据驱动生成，427×326m 真实比例）"
-	label.add_theme_font_override("font", WB.system_font())
-	label.add_theme_font_size_override("font_size", 22)
-	label.add_theme_color_override("font_color", Color.WHITE)
-	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.7))
-	label.add_theme_constant_override("shadow_offset_x", 2)
-	label.add_theme_constant_override("shadow_offset_y", 2)
-	label.position = Vector2(18, 14)
-	layer.add_child(label)
+	_btn_spawn = _bike_button("电车", -124, -316)
+	_btn_spawn.pressed.connect(func() -> void:
+		if not _bike.driving:
+			_bike.spawn_beside(_player))
+	layer.add_child(_btn_spawn)
+	_btn_drive = _bike_button("驾驶", -228, -316)
+	_btn_drive.visible = false
+	_btn_drive.pressed.connect(func() -> void:
+		if _player.flying:
+			_player.toggle_fly()
+		_bike.start_driving(_player))
+	layer.add_child(_btn_drive)
+	_btn_exit = _bike_button("下车", -228, -316)
+	_btn_exit.visible = false
+	_btn_exit.pressed.connect(func() -> void: _bike.stop_driving())
+	layer.add_child(_btn_exit)
+	_btn_light = _bike_button("车灯", -124, -316)
+	_btn_light.visible = false
+	_btn_light.pressed.connect(func() -> void: _bike.toggle_light())
+	layer.add_child(_btn_light)
+
+func _on_driving_changed(driving: bool) -> void:
+	_btn_exit.visible = driving
+	_btn_light.visible = driving
+	_btn_spawn.visible = not driving
+	if driving and _player.flying:
+		_player.toggle_fly()
+
+# ---------------------------------------------------------------- 设置应用
+func _apply_settings() -> void:
+	_settings.apply(get_viewport())
+	_sun.shadow_enabled = _settings.shadows_enabled()
+	_sun.directional_shadow_max_distance = [0.0, 320.0, 700.0][_settings.shadow_level]
+	_player.camera.far = maxf(_settings.view_distance, 200.0)
+	var show: int = mini(_settings.npc_count(), _npcs.size())
+	for i in _npcs.size():
+		_npcs[i].visible = i < show
+		_npcs[i].set_process(i < show)
+	if _trees != null and _tree_total > 0:
+		_trees.multimesh.visible_instance_count = int(round(_tree_total * _settings.tree_density()))
+	_weather.set_quality(clampi(_settings.shadow_level, 0, 2))
+
+# ---------------------------------------------------------------- 每帧
+func _process(delta: float) -> void:
+	# 驾驶与飞行互斥
+	if _bike.driving and _player.flying:
+		_player.toggle_fly()
+	_btn_drive.visible = _bike.is_spawned() and not _bike.driving \
+		and _bike.distance_to_player(_player) < 2.5
+	_update_talk()
+	_update_extras(delta)
+	_loc_timer += delta
+	if _loc_timer > 0.4:
+		_loc_timer = 0.0
+		_update_location()
+
+func _update_location() -> void:
+	var p := _player.global_position
+	var best := ""
+	for b in Campus.buildings():
+		if absf(p.x - float(b["x"])) < float(b["w"]) * 0.5 + 8.0 \
+				and absf(p.z - float(b["z"])) < float(b["d"]) * 0.5 + 8.0:
+			best = str(b["name"])
+			break
+	if best.is_empty():
+		for a in Campus.areas():
+			if absf(p.x - float(a["x"])) < float(a["w"]) * 0.5 \
+					and absf(p.z - float(a["z"])) < float(a["d"]) * 0.5:
+				best = str(a["name"])
+				break
+	_hud.set_location(best)
+
+# ---------------------------------------------------------------- 校验截图
+func _maybe_screenshot() -> void:
+	var mode := ""
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--shot="):
+			mode = arg.trim_prefix("--shot=")
+	if mode.is_empty():
+		return
+	match mode:
+		"interior":
+			# 教学楼1走廊内朝东看教室
+			_player.setup(Vector3(8, 0.4, 106), 90)
+		"classroom":
+			_player.setup(Vector3(20, 0.4, 112), 0)
+		"settings":
+			_panel.toggle_panel()
+		"map":
+			_map.toggle_map()
+		"night":
+			_hour = 21.5
+			_apply_time()
+			_flashlight.visible = true
+		"overview":
+			_player.setup(Vector3(-50, 150, 300), 0)
+			_player.toggle_fly()
+	await get_tree().create_timer(1.6).timeout
+	var img := get_viewport().get_texture().get_image()
+	img.save_png("/tmp/campus_m3_" + mode + ".png")
+	print("[M3] screenshot saved: ", mode)
+	get_tree().quit()
+
+# ---------------------------------------------------------------- M3 功能包：昼夜/手电/路灯/视角校服/打卡/导航/拍照
+func _setup_extras() -> void:
+	# 路灯（沿主干道）：灯杆+灯头，夜晚灯头自发光
+	var pole_mm := MultiMesh.new()
+	pole_mm.transform_format = MultiMesh.TRANSFORM_3D
+	var pole_mesh := CylinderMesh.new()
+	pole_mesh.top_radius = 0.09
+	pole_mesh.bottom_radius = 0.11
+	pole_mesh.height = 6.0
+	pole_mm.mesh = pole_mesh
+	var head_mm := MultiMesh.new()
+	head_mm.transform_format = MultiMesh.TRANSFORM_3D
+	var head_mesh := SphereMesh.new()
+	head_mesh.radius = 0.32
+	head_mesh.height = 0.64
+	head_mm.mesh = head_mesh
+	var spots: Array[Vector3] = []
+	for z in range(-140, 141, 28):
+		spots.append(Vector3(-76, 0, z))
+		spots.append(Vector3(73, 0, z))
+	for x in range(-180, 181, 36):
+		spots.append(Vector3(x, 0, -99))
+	pole_mm.instance_count = spots.size()
+	head_mm.instance_count = spots.size()
+	for i in spots.size():
+		pole_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, spots[i] + Vector3(0, 3, 0)))
+		head_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, spots[i] + Vector3(0, 6.1, 0)))
+	var poles := MultiMeshInstance3D.new()
+	poles.multimesh = pole_mm
+	var pole_mat := StandardMaterial3D.new()
+	pole_mat.albedo_color = Color(0.25, 0.27, 0.3)
+	poles.material_override = pole_mat
+	add_child(poles)
+	_lamp_mat = StandardMaterial3D.new()
+	_lamp_mat.albedo_color = Color(0.9, 0.9, 0.85)
+	_lamp_mat.emission_enabled = true
+	_lamp_mat.emission = Color(1.0, 0.85, 0.55)
+	_lamp_mat.emission_energy_multiplier = 0.0
+	var heads := MultiMeshInstance3D.new()
+	heads.multimesh = head_mm
+	heads.material_override = _lamp_mat
+	heads.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(heads)
+	# 夜晚窗户亮灯：玻璃批次材质夜间开自发光
+	var glass_node := get_node_or_null("Batch_glass") as MultiMeshInstance3D
+	if glass_node != null:
+		_glass_mat = glass_node.material_override as StandardMaterial3D
+	# 第三人称弹簧臂（防穿墙，室内自动拉近）
+	_spring = SpringArm3D.new()
+	_spring.position = Vector3(0, 2.15, 0)
+	_spring.spring_length = 4.6
+	_spring.margin = 0.35
+	_player.add_child(_spring)
+	# 手电筒（挂玩家相机）
+	_flashlight = SpotLight3D.new()
+	_flashlight.spot_range = 45.0
+	_flashlight.spot_angle = 32.0
+	_flashlight.light_energy = 2.2
+	_flashlight.visible = false
+	_player.camera.add_child(_flashlight)
+	# 玩家身体（第三人称可见，校服换装）
+	_body = Node3D.new()
+	_body.visible = false
+	_player.add_child(_body)
+	_body_top = _body_part(Vector3(0, 1.05, 0), Vector3(0.44, 0.62, 0.26), Color(0.75, 0.16, 0.18))
+	_body_part(Vector3(0, 0.45, 0), Vector3(0.4, 0.62, 0.24), Color(0.13, 0.14, 0.2))
+	_body_part(Vector3(0, 1.58, 0), Vector3(0.3, 0.34, 0.3), Color(0.92, 0.76, 0.62))
+	_body_sleeve_l = _body_part(Vector3(-0.32, 1.02, 0), Vector3(0.16, 0.58, 0.18), Color(0.75, 0.16, 0.18))
+	_body_sleeve_r = _body_part(Vector3(0.32, 1.02, 0), Vector3(0.16, 0.58, 0.18), Color(0.75, 0.16, 0.18))
+	# 导航箭头（玩家头顶上方浮动指向目标）
+	_nav_arrow = MeshInstance3D.new()
+	var prism := PrismMesh.new()
+	prism.size = Vector3(0.5, 0.5, 1.1)
+	_nav_arrow.mesh = prism
+	var am := StandardMaterial3D.new()
+	am.albedo_color = Color(1.0, 0.75, 0.1)
+	am.emission_enabled = true
+	am.emission = Color(1.0, 0.6, 0.05)
+	am.emission_energy_multiplier = 0.8
+	am.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_nav_arrow.material_override = am
+	_nav_arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_nav_arrow.visible = false
+	add_child(_nav_arrow)
+	_load_checkins()
+	_apply_time()
+	_third_person = _settings.third_person
+	_apply_view()
+
+func _body_part(pos: Vector3, size: Vector3, color: Color) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.position = pos
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mi.material_override = mat
+	_body.add_child(mi)
+	return mi
+
+func _side_button(text: String, y: float) -> Button:
+	var btn := Button.new()
+	btn.text = text
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.position = Vector2(16, y)
+	btn.size = Vector2(88, 48)
+	btn.add_theme_font_override("font", WB.system_font())
+	btn.add_theme_font_size_override("font_size", 20)
+	btn.add_theme_color_override("font_color", Color.WHITE)
+	btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(0.05, 0.08, 0.12, 0.55)
+	s.corner_radius_top_left = 14
+	s.corner_radius_top_right = 14
+	s.corner_radius_bottom_left = 14
+	s.corner_radius_bottom_right = 14
+	s.border_color = Color(1, 1, 1, 0.35)
+	s.border_width_left = 2
+	s.border_width_top = 2
+	s.border_width_right = 2
+	s.border_width_bottom = 2
+	btn.add_theme_stylebox_override("normal", s)
+	btn.add_theme_stylebox_override("hover", s)
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	return btn
+
+func _setup_side_buttons() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 11
+	add_child(layer)
+	# 左侧中部纵列（避开小地图与摇杆）：时间/手电/拍照/视角/校服
+	_btn_time = _side_button("时间", 260)
+	_btn_time.pressed.connect(_cycle_time)
+	layer.add_child(_btn_time)
+	var b_flash := _side_button("手电", 316)
+	b_flash.pressed.connect(func() -> void:
+		_flashlight.visible = not _flashlight.visible
+		_show_toast("手电筒" + ("开" if _flashlight.visible else "关")))
+	layer.add_child(b_flash)
+	var b_photo := _side_button("拍照", 372)
+	b_photo.pressed.connect(_take_photo)
+	layer.add_child(b_photo)
+	var b_view := _side_button("视角", 428)
+	b_view.pressed.connect(_toggle_view)
+	layer.add_child(b_view)
+	var b_uniform := _side_button("校服", 484)
+	b_uniform.pressed.connect(_toggle_uniform)
+	layer.add_child(b_uniform)
+	# 导航距离 + 打卡提示
+	_nav_label = Label.new()
+	_nav_label.add_theme_font_override("font", WB.system_font())
+	_nav_label.add_theme_font_size_override("font_size", 20)
+	_nav_label.add_theme_color_override("font_color", Color(1, 0.85, 0.3))
+	_nav_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.7))
+	_nav_label.add_theme_constant_override("shadow_offset_x", 2)
+	_nav_label.add_theme_constant_override("shadow_offset_y", 2)
+	_nav_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_nav_label.position = Vector2(-160, 70)
+	_nav_label.size = Vector2(320, 30)
+	_nav_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_nav_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_nav_label)
+	_toast = Label.new()
+	_toast.add_theme_font_override("font", WB.system_font())
+	_toast.add_theme_font_size_override("font_size", 24)
+	_toast.add_theme_color_override("font_color", Color.WHITE)
+	_toast.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.75))
+	_toast.add_theme_constant_override("shadow_offset_x", 2)
+	_toast.add_theme_constant_override("shadow_offset_y", 2)
+	_toast.set_anchors_preset(Control.PRESET_CENTER)
+	_toast.position = Vector2(-300, -140)
+	_toast.size = Vector2(600, 36)
+	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_toast)
+	_setup_talk_ui(layer)
+	_update_time_button()
+
+func _show_toast(text: String) -> void:
+	if _toast != null:
+		_toast.text = text
+		_toast_timer = 3.0
+
+# 昼夜：预设循环 清晨6.5/正午12/黄昏18.5/夜晚21.5/自动流逝
+func _cycle_time() -> void:
+	var presets := [6.5, 12.0, 18.5, 21.5]
+	if _time_auto:
+		_time_auto = false
+		_hour = presets[0]
+	else:
+		var idx := -1
+		for i in presets.size():
+			if absf(_hour - presets[i]) < 0.01:
+				idx = i
+		if idx == presets.size() - 1:
+			_time_auto = true
+		elif idx >= 0:
+			_hour = presets[idx + 1]
+		else:
+			_hour = presets[0]
+	_apply_time()
+	_update_time_button()
+	_show_toast("时间：" + ("自动流逝" if _time_auto else _hour_text()))
+
+func _hour_text() -> String:
+	var h := int(_hour)
+	var mnt := int((_hour - h) * 60.0)
+	return "%02d:%02d" % [h, mnt]
+
+func _update_time_button() -> void:
+	if _btn_time != null:
+		_btn_time.text = "自动" if _time_auto else _hour_text()
+
+func _apply_time() -> void:
+	# 太阳高度：6时日出 18时日落，正午最高
+	var day_t: float = clampf((_hour - 6.0) / 12.0, 0.0, 1.0)
+	var elev: float = sin(day_t * PI) # 0..1..0
+	var is_day: bool = _hour > 5.5 and _hour < 18.5
+	_sun.rotation_degrees = Vector3(-8.0 - elev * 55.0, -90.0 + day_t * 180.0, 0)
+	_weather.time_sun_scale = clampf(elev * 1.15, 0.0, 1.0) if is_day else 0.0
+	_weather.time_ambient_scale = lerpf(0.32, 1.0, clampf(elev * 1.4, 0.0, 1.0))
+	_weather.time_sky_dark = 1.0 - clampf(elev * 1.6, 0.0, 1.0)
+	var night: float = _weather.time_sky_dark
+	_sky_mat.sky_energy_multiplier = lerpf(1.0, 0.12, night)
+	_sky_mat.ground_energy_multiplier = lerpf(1.0, 0.15, night)
+	if _lamp_mat != null:
+		_lamp_mat.emission_energy_multiplier = night * 2.4
+	if _glass_mat != null:
+		_glass_mat.emission_enabled = night > 0.45
+		_glass_mat.emission = Color(1.0, 0.82, 0.5)
+		_glass_mat.emission_energy_multiplier = (night - 0.45) * 1.1
+
+func _toggle_view() -> void:
+	_third_person = not _third_person
+	_settings.third_person = _third_person
+	_settings.save_settings()
+	_apply_view()
+	_show_toast("第三人称" if _third_person else "第一人称")
+
+func _apply_view() -> void:
+	_body.visible = _third_person
+	if _third_person:
+		if _player.camera.get_parent() != _spring:
+			_player.camera.reparent(_spring)
+		_player.camera.position = Vector3(0, 0.25, 0)
+	else:
+		if _player.camera.get_parent() != _player:
+			_player.camera.reparent(_player)
+		_player.camera.position = Vector3(0, Player.EYE_HEIGHT, 0)
+
+func _toggle_uniform() -> void:
+	_uniform = 1 - _uniform
+	var top := Color(0.75, 0.16, 0.18) if _uniform == 0 else Color(0.10, 0.25, 0.62)
+	for mi in [_body_top, _body_sleeve_l, _body_sleeve_r]:
+		(mi.material_override as StandardMaterial3D).albedo_color = top
+	_show_toast("校服：" + ("红白" if _uniform == 0 else "蓝黑") + "（切第三人称可见）")
+
+func _take_photo() -> void:
+	# 隐藏全部 UI 后截图，保存到 user://photos/（安卓相册需媒体权限插件，下期）
+	var layers: Array[CanvasLayer] = []
+	for c in get_children():
+		if c is CanvasLayer and (c as CanvasLayer).visible:
+			layers.append(c)
+			(c as CanvasLayer).visible = false
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var img := get_viewport().get_texture().get_image()
+	for l in layers:
+		l.visible = true
+	DirAccess.make_dir_recursive_absolute("user://photos")
+	var path := "user://photos/campus_%d.png" % int(Time.get_unix_time_from_system())
+	var err := img.save_png(path)
+	_show_toast("照片已保存" if err == OK else "拍照失败")
+
+func _on_teleport(target_name: String, pos: Vector3, yaw_deg: float) -> void:
+	# 驾驶中先下车，电车一并传送到身旁；飞行中落回地面
+	var was_driving := _bike.driving
+	if was_driving:
+		_bike.stop_driving()
+	if _player.flying:
+		_player.toggle_fly()
+	_player.setup(pos, yaw_deg)
+	if was_driving:
+		_bike.spawn_beside(_player)
+	_nav_target = Vector3.INF
+	_show_toast("已传送到「%s」" % target_name)
+
+func _load_checkins() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://checkins.cfg") == OK:
+		for p in CHECKIN_POINTS:
+			_checkins[p[0]] = bool(cfg.get_value("checkin", p[0], false))
+
+func _save_checkins() -> void:
+	var cfg := ConfigFile.new()
+	for k in _checkins.keys():
+		cfg.set_value("checkin", k, _checkins[k])
+	cfg.save("user://checkins.cfg")
+
+func _checkin_count() -> int:
+	var n := 0
+	for k in _checkins.keys():
+		if _checkins[k]:
+			n += 1
+	return n
+
+func _update_extras(delta: float) -> void:
+	if _time_auto:
+		_hour = fmod(_hour + delta / 60.0, 24.0)
+		_apply_time()
+		_update_time_button()
+	if _toast_timer > 0.0:
+		_toast_timer -= delta
+		if _toast_timer <= 0.0 and _toast != null:
+			_toast.text = ""
+	# 导航箭头+距离
+	if _nav_target != Vector3.INF:
+		var p := _player.global_position
+		var dist: float = Vector2(p.x - _nav_target.x, p.z - _nav_target.z).length()
+		_nav_arrow.visible = true
+		_nav_arrow.global_position = p + Vector3(0, 2.6 + sin(Time.get_ticks_msec() * 0.004) * 0.12, 0)
+		var dir := (_nav_target - p)
+		dir.y = 0.0
+		if dir.length() > 0.5:
+			_nav_arrow.rotation.y = atan2(dir.x, dir.z) + PI
+		_nav_label.text = "导航「%s」 %.0fm" % [_nav_name, dist]
+		if dist < 4.0:
+			_nav_target = Vector3.INF
+			_nav_arrow.visible = false
+			_nav_label.text = ""
+			_show_toast("已到达「%s」" % _nav_name)
+	else:
+		_nav_arrow.visible = false
+	# 打卡检测
+	var pp := _player.global_position
+	for pt in CHECKIN_POINTS:
+		var nm: String = pt[0]
+		if not _checkins.get(nm, false) and Vector2(pp.x - float(pt[1]), pp.z - float(pt[2])).length() < 9.0:
+			_checkins[nm] = true
+			_save_checkins()
+			_show_toast("打卡成功「%s」 %d/%d" % [nm, _checkin_count(), CHECKIN_POINTS.size()])
+
+func _setup_talkable() -> void:
+	var text := FileAccess.get_file_as_string("res://data/dialogue.json")
+	var parsed: Variant = JSON.parse_string(text)
+	if parsed is Dictionary:
+		_dialogue = parsed
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var shuffled := _npcs.duplicate()
+	shuffled.shuffle()
+	var count: int = clampi(int(round(_npcs.size() * rng.randf_range(0.2, 0.3))), 1, _npcs.size())
+	for i in count:
+		var npc: NPC = shuffled[i]
+		_talkable.append(npc)
+		var mark := Label3D.new()
+		mark.text = "!"
+		mark.font = WB.system_font()
+		mark.font_size = 128
+		mark.pixel_size = 0.006
+		mark.modulate = Color(1.0, 0.8, 0.15)
+		mark.outline_size = 18
+		mark.outline_modulate = Color(0.1, 0.08, 0.02, 0.9)
+		mark.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		mark.position = Vector3(0, 2.05, 0)
+		npc.add_child(mark)
+	print("[M3] talkable npcs: ", _talkable.size(), "/", _npcs.size())
+
+func _setup_talk_ui(layer: CanvasLayer) -> void:
+	_btn_talk = _bike_button("对话", -228, -420)
+	_btn_talk.visible = false
+	_btn_talk.pressed.connect(_start_talk)
+	layer.add_child(_btn_talk)
+	_dialog_panel = PanelContainer.new()
+	_dialog_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_dialog_panel.position = Vector2(-330, -210)
+	_dialog_panel.size = Vector2(660, 120)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.04, 0.06, 0.10, 0.88)
+	style.corner_radius_top_left = 18
+	style.corner_radius_top_right = 18
+	style.corner_radius_bottom_left = 18
+	style.corner_radius_bottom_right = 18
+	style.border_color = Color(1, 1, 1, 0.4)
+	style.border_width_left = 2
+	style.border_width_top = 2
+	style.border_width_right = 2
+	style.border_width_bottom = 2
+	style.content_margin_left = 24
+	style.content_margin_right = 24
+	style.content_margin_top = 16
+	style.content_margin_bottom = 16
+	_dialog_panel.add_theme_stylebox_override("panel", style)
+	_dialog_panel.visible = false
+	_dialog_label = Label.new()
+	_dialog_label.add_theme_font_override("font", WB.system_font())
+	_dialog_label.add_theme_font_size_override("font_size", 26)
+	_dialog_label.add_theme_color_override("font_color", Color.WHITE)
+	_dialog_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_dialog_panel.add_child(_dialog_label)
+	layer.add_child(_dialog_panel)
+	_dialog_panel.gui_input.connect(func(event: InputEvent) -> void:
+		if (event is InputEventScreenTouch and event.pressed) or \
+				(event is InputEventMouseButton and event.pressed):
+			_end_talk())
+
+func _pick_line() -> String:
+	var pool: Array = []
+	pool.append_array(_dialogue.get("general", []))
+	var wpool: Dictionary = _dialogue.get("weather", {})
+	pool.append_array(wpool.get(_settings.weather, []))
+	var ppool: Dictionary = _dialogue.get("place", {})
+	var loc := _hud_location_text()
+	for key in ppool.keys():
+		if loc.contains(key):
+			pool.append_array(ppool[key])
+	if pool.is_empty():
+		return "你好呀！"
+	return str(pool[randi() % pool.size()])
+
+func _hud_location_text() -> String:
+	var p := _player.global_position
+	for b in Campus.buildings():
+		if absf(p.x - float(b["x"])) < float(b["w"]) * 0.5 + 12.0 \
+				and absf(p.z - float(b["z"])) < float(b["d"]) * 0.5 + 12.0:
+			return str(b["name"])
+	return ""
+
+func _start_talk() -> void:
+	if _talk_near == null or _talking != null:
+		return
+	_talking = _talk_near
+	_talking.pause_and_face(_player.global_position)
+	_dialog_label.text = "同学：" + _pick_line() + "\n（点对话框关闭）"
+	_dialog_panel.visible = true
+	_btn_talk.visible = false
+
+func _end_talk() -> void:
+	if _talking != null:
+		_talk_cooldown[_talking] = Time.get_ticks_msec() + 60000
+		_talking.resume_walk()
+		_talking = null
+	_dialog_panel.visible = false
+
+func _update_talk() -> void:
+	if _talking != null:
+		if _player.global_position.distance_to(_talking.global_position) > 6.0:
+			_end_talk()
+		return
+	_talk_near = null
+	var now := Time.get_ticks_msec()
+	for npc in _talkable:
+		if not npc.visible:
+			continue
+		if int(_talk_cooldown.get(npc, 0)) > now:
+			continue
+		if _player.global_position.distance_to(npc.global_position) < 3.0:
+			_talk_near = npc
+			break
+	if _btn_talk != null:
+		_btn_talk.visible = _talk_near != null and not _bike.driving

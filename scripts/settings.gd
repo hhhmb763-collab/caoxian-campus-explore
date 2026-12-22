@@ -19,6 +19,7 @@ var fps: int = 60
 var quality_mode: int = 3 # 0低 1中 2高 3自动 4自定义
 var perf_overlay: bool = false # FPS 性能悬浮窗，默认关
 var weather: String = "sunny" # 天气档位 sunny/cloudy/rain/snow/storm，默认大晴天
+var third_person: bool = true # 默认第三人称（可见校服角色），可切第一人称
 # 逐项参数（当前生效值）
 var render_scale: float = 0.8
 var shadow_level: int = 1
@@ -35,6 +36,7 @@ func load_settings() -> void:
 		quality_mode = clampi(int(cfg.get_value("display", "quality_mode", 3)), 0, 4)
 		weather = str(cfg.get_value("display", "weather", "sunny"))
 		perf_overlay = bool(cfg.get_value("display", "perf_overlay", false))
+		third_person = bool(cfg.get_value("display", "third_person", true))
 		render_scale = clampf(float(cfg.get_value("quality", "render_scale", 0.8)), 0.5, 1.0)
 		shadow_level = clampi(int(cfg.get_value("quality", "shadow_level", 1)), 0, 2)
 		npc_cap = clampi(int(cfg.get_value("quality", "npc_cap", 25)), 0, 60)
@@ -53,6 +55,7 @@ func save_settings() -> void:
 	cfg.set_value("display", "quality_mode", quality_mode)
 	cfg.set_value("display", "perf_overlay", perf_overlay)
 	cfg.set_value("display", "weather", weather)
+	cfg.set_value("display", "third_person", third_person)
 	cfg.set_value("quality", "render_scale", render_scale)
 	cfg.set_value("quality", "shadow_level", shadow_level)
 	cfg.set_value("quality", "npc_cap", npc_cap)
@@ -157,6 +160,6 @@ func visibility_range() -> float:
 ## 屏幕刷新率提示：120 档仅在 120Hz 屏 + 高性能芯片上有意义，且发热耗电更高。
 static func refresh_rate_hint() -> String:
 	var rate := DisplayServer.screen_get_refresh_rate()
-	if rate <= 0.0:
+	if rate < 20.0 or rate > 360.0: # 无头/虚拟显示可能返回异常值
 		return "屏幕刷新率未知；90/120 档需高刷屏才有效，且更发热耗电"
 	return "屏幕刷新率约 %dHz；帧率档位超过刷新率无额外效果，90/120 档更发热耗电" % int(round(rate))

@@ -15,8 +15,8 @@
 |---|---|---|
 | 主 Agent | 只与用户交流、规划、委派、汇报，**不写代码** | — |
 | 协调 Agent | 统筹集成、定接口、headless 校验、提交推送、里程碑汇报 | `scripts/main.gd`、`scripts/campus.gd`、`scripts/wb.gd`、`scripts/settings.gd`、`scripts/perf_overlay.gd`、`data/campus.json`、README/CHANGELOG/AGENTS.md |
-| 子 Agent B | 玩家控制 + 触屏 UI + 设置页（帧率五档、画质低/中/高/自动/自定义、FPS 悬浮窗开关） | `scripts/player.gd`、`scripts/joystick.gd`、`scripts/hud.gd` |
-| 子 Agent C | NPC 路人 + 建筑室内生成 | `scripts/npc.gd`、`scripts/interior.gd` |
+| 子 Agent B | 玩家控制 + 触屏 UI + 设置页（帧率五档、画质低/中/高/自动/自定义、FPS 悬浮窗开关） | `scripts/player.gd`、`scripts/joystick.gd`、`scripts/hud.gd`、`scripts/settings_panel.gd`、`scripts/map_panel.gd`、`scripts/minimap.gd` |
+| 子 Agent C | NPC 路人 + 建筑室内生成 | `scripts/npc.gd`、`scripts/interior.gd`、`data/dialogue.json` |
 | 子 Agent D | 云端构建 CI + 安卓导出预设 | `.github/workflows/build-android.yml`、`export_presets.cfg`、`docs/ci-notes.md` |
 | 素材分析 Agent | 卫星图/航拍视频加密抽帧量算，产出建模参考 | 仓库外 `~/workspace/caoxian-campus-reference/REFERENCE.md`（副本 `docs/reference.md`） |
 | 兼容研究 Agent | 芯片/系统/渲染兼容与性能分档研究 | 仓库外 `~/workspace/caoxian-campus-reference/COMPATIBILITY.md`（副本 `docs/compatibility.md`） |
@@ -27,10 +27,8 @@
 
 - [x] **M1** 素材核对 + 真实尺寸（427×326m，19 个建筑/场地量算坐标表）
 - [x] **M2** 公开仓库 + 引擎无关数据表 + Godot 工程骨架（数据驱动生成建筑/道路/操场/广场，headless 校验通过）
-- [ ] **M3** 玩家控制（步行/飞行/触屏摇杆）+ 建筑可进入（门洞/楼梯/室内）+ 设置页
-  - 预研已完成待集成：B 的 player/joystick/hud、C 的 interior、settings/perf_overlay 模块
-- [ ] **M4** NPC 路人 + 细节（校门塔楼/红石碑、操场看台五环墙、主楼顶红字、树木路灯）
-  - 预研已完成待集成：C 的 npc
+- [x] **M3** 玩家控制 + 建筑可进入 + 设置页 + 功能包（地图传送/导航、昼夜手电、拍照、小地图指南针、默认第三人称+校服换装、打卡、NPC 随机互动、小电车、天气五档）已集成，headless+截图校验通过，真机待测
+- [ ] **M4** 细节（校门塔楼/红石碑、操场看台五环墙、主楼顶红字、路灯道具；NPC 与树木已提前集成）
 - [ ] **M5** 云端构建工作流 + Release APK + 验证交付
   - 预研已完成待修正：D 的 workflow/preset（须按 COMPATIBILITY.md 升级 Godot ≥4.5 模板、minSdk=31、16KB 对齐校验）
 
@@ -46,7 +44,11 @@
 - 屋顶区分：教学/实训/宿舍深蓝坡屋顶；主楼/艺体楼/党校平顶（艺体楼带天窗、竖条窗）；食堂浅色平顶。
 - 地标三件套：主楼顶红字「自立自强 拼搏奉献」+ 校徽、校门塔楼竖字 + 红色石碑、操场看台舞台奥运五环墙。
 - 载具小电车：快捷按钮在玩家身旁生成（已有则移至身旁不堆积），靠近约2.5m显示「驾驶」，第三人称跟随、摇杆油门/刹车/转向、最高约40km/h、倒车低速、倾斜转弯、车灯可开关、「下车」退出；与建筑/围墙/树木碰撞减速不穿墙，驾驶与飞行互斥。
-- NPC 校服：红白、蓝黑两套为主，在广场/主干道/操场巡逻走动。
+- NPC 校服：红白、蓝黑两套为主，在广场/主干道/操场巡逻走动。随机约 20~30% 可互动（头顶「!」），靠近对话、台词池 `data/dialogue.json` 结合天气/地点、停下转身、60 秒冷却。
+- 地图传送：真实比例地图读 `campus.json` 绘制，点选建筑/场地传送到入口前空地或导航指引（箭头+距离）；驾驶中传送先下车且电车一并到身旁，飞行中传送落回地面。
+- 昼夜：清晨/正午/黄昏/夜晚预设+自动流逝，夜晚路灯与窗户亮灯、玩家手电；拍照隐藏 UI 存 `user://photos/`（存相册下期）；小地图+指南针；打卡 10 点进度保存。
+- 视角：默认第三人称（SpringArm 防穿墙、室内拉近），可切第一人称并持久化；校服红白/蓝黑切换。
+- 下期路线图：操场跑圈计时、篮球投篮小游戏、上下课铃声与作息表、季节切换、主楼电梯与天台、拍照存安卓相册。
 
 ### 系统与处理器适配
 - 适配范围：骁龙 + 天玑芯片，Android 12~17；**minSdk = 31，targetSdk = 36**（跟随 Godot 当前稳定模板 android-36 + NDK 29，不手动改 37）。
@@ -79,4 +81,6 @@
 ## 6. 更新规则
 
 - 规格变更、里程碑完成、用户新要求落地时，同步更新本文件对应章节与第 3 节勾选状态，提交说明注明「更新 AGENTS.md」。
-- 素材/兼容参考文档更新后，同步副本到 `docs/reference.md`、`docs/compatibility.md`。
+- **三文件同步**：用户新要求先记 `REQUIREMENTS.md`，实现后更新 `IMPLEMENTED.md`（实现方式/验证情况/所在文件，不得把未做的写成已做）与本文件进度，三文件随代码提交同步。
+- 素材/兼容/模型参考文档更新后，同步副本到 `docs/reference.md`、`docs/compatibility.md`、`docs/assets.md`。
+- **官方文档审计**：新写代码前先查 Godot 官方文档对应章节（docs.godotengine.org）；审计报告（仓库外 `DOCS_AUDIT.md`）出来后逐条落实（错误必修、风险评估后修），修复情况记录到 `IMPLEMENTED.md`；本地 4.4.1 与 CI ≥4.5 模板 API 差异以 CI 构建版本为准校验。
