@@ -130,6 +130,7 @@ func spawn_beside(player: Node3D) -> void:
 	var basis_yaw := player.global_transform.basis
 	var candidates := [basis_yaw.x, -basis_yaw.x, -basis_yaw.z, basis_yaw.z]
 	var space := get_world_3d().direct_space_state
+	var placed := false
 	for dir in candidates:
 		var pos: Vector3 = player.global_position + Vector3(dir.x, 0, dir.z).normalized() * 2.4
 		pos.y = player.global_position.y + 0.1
@@ -142,8 +143,9 @@ func spawn_beside(player: Node3D) -> void:
 		query.collision_mask = 1
 		if space.intersect_shape(query, 4).is_empty():
 			global_position = pos
+			placed = true
 			break
-	else:
+	if not placed:
 		global_position = player.global_position + Vector3(2.4, 0.1, 0)
 	_yaw = player.rotation.y
 	rotation.y = _yaw

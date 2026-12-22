@@ -131,7 +131,7 @@ func _apply(p: Array) -> void:
 	_sky_mat.sky_top_color = p[5]
 	_sky_mat.sky_horizon_color = p[6]
 	_sky_mat.ground_horizon_color = p[6]
-	var density := [0.0, 0.55, 1.0][_quality] # 低档关粒子只留雾效，中档减半
+	var density: float = [0.0, 0.55, 1.0][_quality] # 低档关粒子只留雾效，中档减半
 	_rain.amount_ratio = clampf(float(p[7]) * density, 0.0, 1.0)
 	_rain.emitting = _rain.amount_ratio > 0.01
 	_snow.amount_ratio = clampf(float(p[8]) * density, 0.0, 1.0)
