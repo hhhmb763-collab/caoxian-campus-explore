@@ -267,7 +267,8 @@ jobs:
                   '            android:grantUriPermissions="true">\n'
                   '            <meta-data\n'
                   '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
-                  '                android:resource="@xml/file_paths" />\n'
+                  '                android:resource="@xml/file_paths"\n'
+                  '                tools:replace="android:resource" />\n'
                   '        </provider>\n'
               )
               if "</application>" not in text:
@@ -278,6 +279,11 @@ jobs:
               text = (text[:idx]
                       + '\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
                       + text[idx:])
+          # godot-lib 自带 FileProvider（@xml/godot_provider_paths），
+          # meta-data 冲突需 tools:replace 覆盖（CI 实测 merger 报错建议），
+          # 根元素补 xmlns:tools 命名空间
+          if "xmlns:tools" not in text:
+              text = text.replace("<manifest", '<manifest xmlns:tools="http://schemas.android.com/tools"', 1)
           manifest.write_text(text, encoding="utf-8")
           assert text.count("androidx.core.content.FileProvider") == 1
           assert f"{pkg}.fileprovider" in text
@@ -291,6 +297,10 @@ jobs:
               '<?xml version="1.0" encoding="utf-8"?>\n'
               '<paths>\n'
               '    <files-path name="updates" path="updates/" />\n'
+              '    <files-path name="files" path="." />\n'
+              '    <cache-path name="cache" path="." />\n'
+              '    <external-files-path name="external_files" path="." />\n'
+              '    <external-cache-path name="external_cache" path="." />\n'
               '</paths>\n', encoding="utf-8")
           print("FileProvider 补丁已注入模板 manifest + res/xml/file_paths.xml")
           PYEOF
