@@ -4,11 +4,23 @@ extends RefCounted
 ## 预设档位本质是给逐项参数赋一组值；自定义展开逐项调节，改任一项自动切自定义。
 ## 全部即时生效、持久化到 user://settings.cfg。物理 tick 固定 60 + 物理插值。
 ## 设置界面在 M3 集成时接入 HUD，本模块提供数据与应用逻辑。
+## v0.1.2 新增：路灯三档（auto/on/off）与人物模型（realistic/q 回滚开关），
+## 持久化同存档，并同步写 ProjectSettings 供世界/人物侧读取：
+##   streetlight_mode: String = "auto"|"on"|"off"
+##   characters/model: String = "realistic"|"q"（切换后重启生效）
+## ProjectSettings 只写运行时值不落盘 project.godot，重启后由 load_settings 从存档恢复。
+## 音量（总/音效/环境音 0~1 + 静音）同理持久化，并双写供 audio_manager 读取：
+##   ProjectSettings audio/master、audio/sfx、audio/ambient（float 0~1）、audio/muted（bool）
+##   user://audio.cfg 的 [audio] 段同名键（audio_manager 启动/收到信号时重读任一即可）。
+## 本模块不直接改 AudioServer 总线，实际增益由 audio_manager 按上述值应用，避免双重衰减。
 
 const FPS_TIERS := [30, 45, 60, 90, 120]
 const QUALITY_NAMES := ["低", "中", "高", "自动", "自定义"]
 const SAVE_PATH := "user://settings.cfg"
 const WEATHER_KEYS := ["sunny", "cloudy", "rain", "snow", "storm"] # CR-21 天气白名单
+const STREETLIGHT_MODES := ["auto", "on", "off"] # 路灯：自动（随昼夜）/常开/常关
+const CHARACTER_MODELS := ["realistic", "q"] # 人物模型：真实人物/Q版（回滚）
+const AUDIO_CFG_PATH := "user://audio.cfg" # 音量双写文件，供 audio_manager 读取
 const SETTINGS_VERSION := 2 # v2: aa_mode 去 FXAA 档（0关/1MSAA2x/2MSAA4x）
 # 预设参数表：[渲染缩放, 阴影0关1低2高, 路人数, 抗锯齿0关1MSAA2x2MSAA4x, 可视距离m, 树木密度, 贴图0低1中2高]
 # FXAA 在 Compatibility 渲染器下官方不支持（安卓空操作），已移除该档；
@@ -24,6 +36,12 @@ var quality_mode: int = 3 # 0低 1中 2高 3自动 4自定义
 var perf_overlay: bool = false # FPS 性能悬浮窗，默认关
 var weather: String = "sunny" # 天气档位 sunny/cloudy/rain/snow/storm，默认大晴天
 var third_person: bool = true # 默认第三人称（可见校服角色），可切第一人称
+var streetlight_mode: String = "auto" # 路灯 auto/on/off，默认自动（夜晚亮）
+var character_model: String = "realistic" # 人物模型 realistic/q，默认真实人物，q 为回滚
+var master_volume: float = 1.0 # 总音量 0~1
+var sfx_volume: float = 1.0 # 音效音量 0~1
+var ambient_volume: float = 1.0 # 环境音音量 0~1
+var muted: bool = false # 静音（不改各音量值，取消静音恢复）
 # 逐项参数（当前生效值）
 var render_scale: float = 0.8
 var shadow_level: int = 1
@@ -43,6 +61,16 @@ func load_settings() -> void:
 			weather = "sunny" # CR-21 非法天气回退并在下次保存时收敛存档
 		perf_overlay = bool(cfg.get_value("display", "perf_overlay", false))
 		third_person = bool(cfg.get_value("display", "third_person", true))
+		streetlight_mode = str(cfg.get_value("display", "streetlight_mode", "auto"))
+		if not STREETLIGHT_MODES.has(streetlight_mode):
+			streetlight_mode = "auto" # 非法值回退，下次保存时收敛存档
+		character_model = str(cfg.get_value("display", "character_model", "realistic"))
+		if not CHARACTER_MODELS.has(character_model):
+			character_model = "realistic"
+		master_volume = clampf(float(cfg.get_value("audio", "master", 1.0)), 0.0, 1.0)
+		sfx_volume = clampf(float(cfg.get_value("audio", "sfx", 1.0)), 0.0, 1.0)
+		ambient_volume = clampf(float(cfg.get_value("audio", "ambient", 1.0)), 0.0, 1.0)
+		muted = bool(cfg.get_value("audio", "muted", false))
 		render_scale = clampf(float(cfg.get_value("quality", "render_scale", 0.8)), 0.5, 1.0)
 		shadow_level = clampi(int(cfg.get_value("quality", "shadow_level", 1)), 0, 2)
 		npc_cap = clampi(int(cfg.get_value("quality", "npc_cap", 25)), 0, 60)
@@ -58,6 +86,17 @@ func load_settings() -> void:
 		fps = 60
 	if quality_mode != 4:
 		_apply_preset(_preset_index())
+	# 容错：settings.cfg 无音量段（旧存档/被清）但 audio.cfg 还在时以 audio.cfg 为准
+	if not cfg.has_section_key("audio", "master"):
+		var acfg := ConfigFile.new()
+		if acfg.load(AUDIO_CFG_PATH) == OK:
+			master_volume = clampf(float(acfg.get_value("audio", "master", 1.0)), 0.0, 1.0)
+			sfx_volume = clampf(float(acfg.get_value("audio", "sfx", 1.0)), 0.0, 1.0)
+			ambient_volume = clampf(float(acfg.get_value("audio", "ambient", 1.0)), 0.0, 1.0)
+			muted = bool(acfg.get_value("audio", "muted", false))
+	# 启动即发布到 ProjectSettings：世界/人物侧在生成前读到的就是存档值，
+	# 不依赖玩家先打开设置页（无存档时发布默认值）。
+	_publish_project_settings()
 
 func save_settings() -> void:
 	# CR-21 保存前统一收敛,非法值不回写存档
@@ -67,6 +106,13 @@ func save_settings() -> void:
 	shadow_level = clampi(shadow_level, 0, 2)
 	if not WEATHER_KEYS.has(weather):
 		weather = "sunny"
+	if not STREETLIGHT_MODES.has(streetlight_mode):
+		streetlight_mode = "auto"
+	if not CHARACTER_MODELS.has(character_model):
+		character_model = "realistic"
+	master_volume = clampf(master_volume, 0.0, 1.0)
+	sfx_volume = clampf(sfx_volume, 0.0, 1.0)
+	ambient_volume = clampf(ambient_volume, 0.0, 1.0)
 	var cfg := ConfigFile.new()
 	cfg.set_value("display", "settings_version", SETTINGS_VERSION)
 	cfg.set_value("display", "fps", fps)
@@ -74,6 +120,12 @@ func save_settings() -> void:
 	cfg.set_value("display", "perf_overlay", perf_overlay)
 	cfg.set_value("display", "weather", weather)
 	cfg.set_value("display", "third_person", third_person)
+	cfg.set_value("display", "streetlight_mode", streetlight_mode)
+	cfg.set_value("display", "character_model", character_model)
+	cfg.set_value("audio", "master", master_volume)
+	cfg.set_value("audio", "sfx", sfx_volume)
+	cfg.set_value("audio", "ambient", ambient_volume)
+	cfg.set_value("audio", "muted", muted)
 	cfg.set_value("quality", "render_scale", render_scale)
 	cfg.set_value("quality", "shadow_level", shadow_level)
 	cfg.set_value("quality", "npc_cap", npc_cap)
@@ -82,12 +134,65 @@ func save_settings() -> void:
 	cfg.set_value("quality", "tree_density", tree_density_val)
 	cfg.set_value("quality", "texture_quality", texture_quality)
 	cfg.save(SAVE_PATH)
+	_publish_project_settings() # 直改字段+save 的调用方也同步 ProjectSettings/audio.cfg
 
 func set_fps(value: int) -> void:
 	if FPS_TIERS.has(value):
 		fps = value
 		_apply_frame_rate()
 		save_settings()
+
+## 路灯三档 auto/on/off：持久化 + 写 ProjectSettings streetlight_mode 供世界侧读取。
+## 世界侧应在昼夜变化/收到设置页 streetlight_mode_changed 信号时重读该值即时生效。
+func set_streetlight_mode(value: String) -> void:
+	if STREETLIGHT_MODES.has(value):
+		streetlight_mode = value
+		_publish_project_settings()
+		save_settings()
+
+## 人物模型 realistic/q：持久化 + 写 ProjectSettings characters/model。
+## 人物在启动时按该值生成，切换后重启游戏生效（回滚选 q 再重启即恢复 Q 版）。
+func set_character_model(value: String) -> void:
+	if CHARACTER_MODELS.has(value):
+		character_model = value
+		_publish_project_settings()
+		save_settings()
+
+## 音量调节：key=master/sfx/ambient（float 0~1）或 muted（bool）。
+## 持久化到 settings.cfg [audio] 段，并双写 ProjectSettings + user://audio.cfg
+## 供 audio_manager 读取应用（本模块不直接改 AudioServer，避免双重衰减）。
+func set_audio_param(key: String, value: Variant) -> void:
+	match key:
+		"master":
+			master_volume = clampf(float(value), 0.0, 1.0)
+		"sfx":
+			sfx_volume = clampf(float(value), 0.0, 1.0)
+		"ambient":
+			ambient_volume = clampf(float(value), 0.0, 1.0)
+		"muted":
+			muted = bool(value)
+		_:
+			return
+	save_settings() # 内含 _publish_project_settings 双写
+
+## 同步运行时 ProjectSettings（不调用 ProjectSettings.save()，不改 project.godot；
+## 持久化只走 user://settings.cfg，重启后 load_settings 再发布）。
+## 音量另双写 user://audio.cfg，audio_manager 读 ProjectSettings 或该文件均可。
+func _publish_project_settings() -> void:
+	ProjectSettings.set_setting("streetlight_mode",
+		streetlight_mode if STREETLIGHT_MODES.has(streetlight_mode) else "auto")
+	ProjectSettings.set_setting("characters/model",
+		character_model if CHARACTER_MODELS.has(character_model) else "realistic")
+	ProjectSettings.set_setting("audio/master", clampf(master_volume, 0.0, 1.0))
+	ProjectSettings.set_setting("audio/sfx", clampf(sfx_volume, 0.0, 1.0))
+	ProjectSettings.set_setting("audio/ambient", clampf(ambient_volume, 0.0, 1.0))
+	ProjectSettings.set_setting("audio/muted", muted)
+	var acfg := ConfigFile.new()
+	acfg.set_value("audio", "master", clampf(master_volume, 0.0, 1.0))
+	acfg.set_value("audio", "sfx", clampf(sfx_volume, 0.0, 1.0))
+	acfg.set_value("audio", "ambient", clampf(ambient_volume, 0.0, 1.0))
+	acfg.set_value("audio", "muted", muted)
+	acfg.save(AUDIO_CFG_PATH)
 
 ## 帧率档位真正落地（120 档曾卡 60 的修复）：
 ## - project.godot application/run/max_fps=120：启动时即向安卓
@@ -165,6 +270,7 @@ func set_custom_param(key: String, value: Variant, viewport: Viewport) -> void:
 
 func apply(viewport: Viewport) -> void:
 	_apply_frame_rate()
+	_publish_project_settings() # 集成方每次 apply 都重申，防世界侧读到旧值
 	Engine.physics_ticks_per_second = 60
 	if viewport != null:
 		viewport.scaling_3d_scale = render_scale

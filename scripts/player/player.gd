@@ -4,9 +4,12 @@ extends CharacterBody3D
 ## 坐标约定与校园一致：x 东、z 南、y 上，1 单位 = 1 米。
 ## 节点原点在脚底，胶囊高 1.7m、半径 0.35m，相机眼高 1.62m。
 ## 第三人称：SpringArm 枢轴在眼高 1.62m、pitch 作用于枢轴（相机本地零偏移），
-## 主角为 Kenney Mini Characters 模型（walk/sprint/idle/jump/fall 骨骼动画 +
-## 校服换色 + 书包/帽子与 NPC 区分）；第一人称隐藏主角。模型加载失败回退
-## 程序化摆臂摆腿盒子人。set_third_person/set_uniform/set_indoor 供集成方调。
+## 主角 v0.1.2 起为真实比例人物（Quaternius Universal Base Characters 男版
+## 高清网格 14.3k 面 + 1024 校服贴图 + UAL1 共享动画库 Walk/Jog/Sprint/Idle/
+## Jump，CC0 见 assets/models/LICENSE-quaternius.txt；头发+橙/青书包与 NPC
+## 区分）；ProjectSettings "characters/model"="q" 时回滚 Kenney Q 版（重启
+## 生效）。第一人称隐藏主角。模型加载失败回退程序化摆臂摆腿盒子人。
+## set_third_person/set_uniform/set_indoor 供集成方调。
 ## 集成方式：var p := Player.new(); add_child(p); p.setup(spawn, yaw_deg)
 ##           p.set_joystick(hud.joystick)（或 hud.bind_player(p) 自动接好）
 
@@ -33,9 +36,18 @@ const SPRING_LENGTH_OUT := 4.6
 const SPRING_LENGTH_IN := 2.3
 const PITCH_LIMIT_THIRD_MIN := deg_to_rad(-55.0) ## 低头看脚下/楼梯
 const PITCH_LIMIT_THIRD_MAX := deg_to_rad(65.0) ## 抬头，相机压到枢轴下方
-# 主角模型：Kenney male-f 原高约 0.67m，×2.54 ≈ 1.70m（NPC 用 ×2.40）
+# 主角模型：Kenney male-f 原高约 0.67m，×2.54 ≈ 1.70m（NPC 用 ×2.40）。
+# AVATAR_MODEL/AVATAR_SCALE 保留给 vehicle.gd 骑手与 Q 版回滚，勿改名。
 const AVATAR_MODEL := "res://assets/models/kenney-character-male-f.glb"
 const AVATAR_SCALE := 2.54
+# 真实人物：Quaternius 男版原高 1.82m，×0.945 ≈ 1.72m；动画与 NPC 共用瘦身库
+const REALISTIC_MODEL := "res://assets/models/quaternius_player_male.glb"
+const REALISTIC_SCALE := 0.945
+const ANIM_PATH := "res://assets/models/quaternius_animations.glb"
+const UNIFORM_TEXTURES: Array[String] = [
+	"res://assets/textures/character_player_male_redwhite_1024.jpg",
+	"res://assets/textures/character_player_male_blueblack_1024.jpg",
+]
 
 var flying: bool = false
 var camera: Camera3D
@@ -67,7 +79,11 @@ var _backpack_mat: StandardMaterial3D
 var _avatar_yaw: float = PI # 模型 +Z 朝向的世界 yaw（初始朝玩家前方 -Z）
 var _fallback_limbs: Dictionary = {} # 程序化回退：arm_l/arm_r/leg_l/leg_r 枢轴
 var _fallback_phase: float = 0.0
-static var _uniform_meshes: Dictionary = {} # uniform -> 换色后 ArrayMesh（与 NPC 同法）
+var _realistic: bool = true # 当前主角是否为真实人物（false=Q版/程序化回退）
+static var _uniform_meshes: Dictionary = {} # uniform -> 换色后 ArrayMesh（Q版，与 NPC 同法）
+static var _uniform_mats: Dictionary = {} # uniform -> 真实人物校服材质（1024 贴图）
+static var _anim_library: AnimationLibrary # UAL1 瘦身共享库（与 NPC 同一份文件）
+static var _anim_tried: bool = false
 
 func _init() -> void:
 	floor_snap_length = 0.35
@@ -161,11 +177,13 @@ func is_third_person() -> bool:
 func set_indoor(indoor: bool) -> void:
 	_indoor = indoor
 
-## 校服换装：0红白 1蓝黑。模型模式重映射 body 网格 UV 到色板格（同 NPC 法），
-## 书包色随之区分；回退模式换躯干/袖子材质色。
+## 校服换装：0红白 1蓝黑。真实人物换 1024 校服贴图材质；Q 版重映射 body
+## 网格 UV 到色板格；书包色随之区分；回退模式换躯干/袖子材质色。
 func set_uniform(uniform: int) -> void:
 	_uniform = clampi(uniform, 0, 1)
-	if _body_mesh != null and _body_src_mesh != null:
+	if _realistic and _body_mesh != null:
+		_body_mesh.material_override = _uniform_material(_uniform)
+	elif _body_mesh != null and _body_src_mesh != null:
 		var recolored := uniform_body_mesh(_uniform, _body_src_mesh)
 		if recolored != null:
 			_body_mesh.mesh = recolored
@@ -196,7 +214,100 @@ func _apply_view() -> void:
 		_avatar.visible = false
 	_apply_rotation()
 
+static func _uniform_material(uniform: int) -> StandardMaterial3D:
+	if _uniform_mats.has(uniform):
+		return _uniform_mats[uniform]
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = load(UNIFORM_TEXTURES[clampi(uniform, 0, 1)])
+	m.roughness = 0.85
+	_uniform_mats[uniform] = m
+	return m
+
+## UAL1 瘦身动画共享库（与 npc.gd 同法：抽动画 GLB 的 AnimationPlayer 库）。
+static func _shared_anim_library() -> AnimationLibrary:
+	if _anim_tried:
+		return _anim_library
+	_anim_tried = true
+	var scene: PackedScene = load(ANIM_PATH)
+	if scene == null:
+		return null
+	var inst: Node = scene.instantiate()
+	var stack: Array = [inst]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is AnimationPlayer:
+			var ap := n as AnimationPlayer
+			if ap.has_animation_library(""):
+				_anim_library = ap.get_animation_library("")
+				for anim_name in _anim_library.get_animation_list():
+					if not anim_name.begins_with("Jump"):
+						_anim_library.get_animation(anim_name).loop_mode = \
+								Animation.LOOP_LINEAR
+			break
+		for c in n.get_children():
+			stack.append(c)
+	inst.free()
+	return _anim_library
+
 func _build_avatar() -> void:
+	_realistic = str(ProjectSettings.get_setting("characters/model", "realistic")) \
+			.strip_edges().to_lower() != "q"
+	if _realistic and _build_avatar_realistic():
+		set_uniform(_uniform)
+		_play_anim("Idle")
+		_build_accessories()
+		return
+	_realistic = false
+	_build_avatar_q()
+
+## 真实人物主角：高清网格 + 校服贴图 + 共享动画 + 程序化头发（基础包无发网格）。
+func _build_avatar_realistic() -> bool:
+	var scene: PackedScene = load(REALISTIC_MODEL)
+	var lib := _shared_anim_library()
+	if scene == null or lib == null:
+		push_warning("Player: 真实人物模型/动画加载失败，回退 Q 版")
+		return false
+	var inst: Node3D = scene.instantiate()
+	inst.name = "Model"
+	inst.scale = Vector3.ONE * REALISTIC_SCALE
+	_avatar_tilt.add_child(inst)
+	var skeleton: Skeleton3D = null
+	var stack: Array = [inst]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is Skeleton3D:
+			skeleton = n as Skeleton3D
+		if n is MeshInstance3D and n.name.begins_with("Super"):
+			_body_mesh = n as MeshInstance3D
+			_body_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		for c in n.get_children():
+			stack.append(c)
+	_anim_player = AnimationPlayer.new()
+	_anim_player.name = "AnimPlayer"
+	inst.add_child(_anim_player)
+	_anim_player.add_animation_library("", lib)
+	if skeleton != null:
+		var attach := BoneAttachment3D.new()
+		attach.bone_name = "Head"
+		attach.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		skeleton.add_child(attach)
+		var hair := MeshInstance3D.new()
+		var hair_mesh := SphereMesh.new()
+		hair_mesh.radius = 0.5
+		hair_mesh.height = 1.0
+		hair_mesh.radial_segments = 16
+		hair_mesh.rings = 10
+		hair.mesh = hair_mesh
+		hair.scale = Vector3(0.21, 0.19, 0.24)
+		hair.position = Vector3(0, 0.13, -0.002)
+		var hair_mat := StandardMaterial3D.new()
+		hair_mat.albedo_color = Color.html("#1c150f")
+		hair_mat.roughness = 0.9
+		hair.material_override = hair_mat
+		attach.add_child(hair)
+	return true
+
+func _build_avatar_q() -> void:
 	var scene: PackedScene = load(AVATAR_MODEL)
 	if scene != null:
 		var inst: Node3D = scene.instantiate()
@@ -230,7 +341,8 @@ func _build_avatar() -> void:
 		_play_anim("idle")
 	_build_accessories()
 
-## 与 NPC 区分：橙/青书包 + 深蓝鸭舌帽（朝向层本地前方 +Z）。
+## 与 NPC 区分：橙/青书包（真实人物）/ +深蓝鸭舌帽（Q 版大头）。
+## 朝向层本地前方 +Z，书包在背后 -Z。
 func _build_accessories() -> void:
 	_backpack_mat = StandardMaterial3D.new()
 	_backpack_mat.albedo_color = Color.html("#e07b24") if _uniform == 0 \
@@ -238,11 +350,15 @@ func _build_accessories() -> void:
 	_backpack_mat.roughness = 0.8
 	var pack := MeshInstance3D.new()
 	var pack_mesh := BoxMesh.new()
-	pack_mesh.size = Vector3(0.62, 0.66, 0.24) # Q版躯干宽约0.9m，书包按比例放大
+	# Q版躯干宽约0.9m书包放大；真实人物按正常比例
+	pack_mesh.size = Vector3(0.31, 0.42, 0.14) if _realistic else Vector3(0.62, 0.66, 0.24)
 	pack.mesh = pack_mesh
 	pack.material_override = _backpack_mat
-	pack.position = Vector3(0, 0.92, -0.44) # 朝向层本地前方 +Z，书包在背后 -Z
+	pack.position = Vector3(0, 1.16, -0.20) if _realistic else Vector3(0, 0.92, -0.44)
+	pack.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	_avatar_tilt.add_child(pack)
+	if _realistic:
+		return # 真实人物已有头发，不戴 Q 版大帽
 	var cap_mat := StandardMaterial3D.new()
 	cap_mat.albedo_color = Color.html("#173a6e")
 	cap_mat.roughness = 0.8
@@ -347,19 +463,32 @@ func _process(delta: float) -> void:
 	_avatar_tilt.rotation.x = lerpf(_avatar_tilt.rotation.x, -lean,
 			1.0 - exp(-6.0 * delta))
 	if _anim_player != null:
-		var anim := "idle"
+		var anim := "Idle" if _realistic else "idle"
 		var speed_scale := 1.0
-		if flying:
-			anim = "fall" if velocity.y < -1.0 else "jump"
-		elif not is_on_floor():
-			anim = "jump" if velocity.y > 1.2 else "fall"
-		elif h_speed > 6.2:
-			anim = "sprint"
-			speed_scale = clampf(h_speed / SPRINT_SPEED, 0.8, 1.25)
-		elif h_speed > 0.35:
-			anim = "walk"
-			# 步频随移速：4.6m/s 步行约 1.5 倍速，慢走不滑步
-			speed_scale = clampf(h_speed / 3.0, 0.55, 1.55)
+		if _realistic:
+			# UAL1：步行 4.6m/s 已是慢跑速度，用 Jog_Fwd 防滑步
+			if flying or not is_on_floor():
+				anim = "Jump"
+			elif h_speed > 6.2:
+				anim = "Sprint"
+				speed_scale = clampf(h_speed / 5.5, 0.9, 1.5)
+			elif h_speed > 2.4:
+				anim = "Jog_Fwd"
+				speed_scale = clampf(h_speed / 3.2, 0.85, 1.5)
+			elif h_speed > 0.35:
+				anim = "Walk"
+				speed_scale = clampf(h_speed / 1.35, 0.6, 1.6)
+		else:
+			if flying:
+				anim = "fall" if velocity.y < -1.0 else "jump"
+			elif not is_on_floor():
+				anim = "jump" if velocity.y > 1.2 else "fall"
+			elif h_speed > 6.2:
+				anim = "sprint"
+				speed_scale = clampf(h_speed / SPRINT_SPEED, 0.8, 1.25)
+			elif h_speed > 0.35:
+				anim = "walk"
+				speed_scale = clampf(h_speed / 3.0, 0.55, 1.55)
 		_play_anim(anim)
 		_anim_player.speed_scale = speed_scale
 	else:

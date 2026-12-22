@@ -49,15 +49,16 @@ static func _add(kind: String, pos: Vector3, size: Vector3, color: Color, rot: V
 		cs.transform = Transform3D(Basis.from_euler(rot), pos)
 		_body.add_child(cs)
 
-## 盒子。kind: "box" 不透明 / "glass" 玻璃 / "glow" 自发光 / "roof" 屋面（疏分格纹理）
+## 盒子。kind: "box" 不透明 / "glass" 玻璃 / "glow" 自发光 / "roof" 屋面 / "flat" 地面薄板(不投阴影)
 static func box(pos: Vector3, size: Vector3, color: Color, collide: bool = false, yaw: float = 0.0, kind: String = "box") -> void:
 	_add(kind, pos, size, color, Vector3(0, yaw, 0), collide)
 
 static func box_rot(pos: Vector3, size: Vector3, color: Color, rot: Vector3, collide: bool = false, kind: String = "box") -> void:
 	_add(kind, pos, size, color, rot, collide)
 
-static func cyl(pos: Vector3, size: Vector3, color: Color, collide: bool = false, yaw: float = 0.0) -> void:
-	_add("cyl", pos, size, color, Vector3(0, yaw, 0), collide)
+## kind: "cyl" 立柱类投阴影 / "flatcyl" 地面圆盘不投阴影(v0.1.2 性能)
+static func cyl(pos: Vector3, size: Vector3, color: Color, collide: bool = false, yaw: float = 0.0, kind: String = "cyl") -> void:
+	_add(kind, pos, size, color, Vector3(0, yaw, 0), collide)
 
 static func sphere(pos: Vector3, size: Vector3, color: Color) -> void:
 	_add("sphere", pos, size, color, Vector3.ZERO, false)
@@ -139,7 +140,7 @@ static func _material(kind: String) -> StandardMaterial3D:
 	m.albedo_color = Color.WHITE
 	m.roughness = 0.94
 	m.metallic = 0.0
-	if kind in ["box", "inbox", "cyl", "roof"]:
+	if kind in ["box", "inbox", "cyl", "roof", "flat", "flatcyl"]:
 		m.albedo_texture = _detail_texture()
 		m.uv1_triplanar = true
 		# 屋面分格更疏（瓦垄/板缝尺度），墙面细噪声
@@ -162,7 +163,7 @@ static func _material(kind: String) -> StandardMaterial3D:
 
 static func _mesh(kind: String) -> Mesh:
 	match kind:
-		"cyl":
+		"cyl", "flatcyl":
 			var c := CylinderMesh.new()
 			c.top_radius = 0.5
 			c.bottom_radius = 0.5
@@ -188,8 +189,14 @@ static func finalize() -> void:
 		var n: int = (_batches[kind]["t"] as Array).size()
 		total += n
 		parts.append("%s=%d" % [kind, n])
+	# v0.1.2 阴影投射实例统计:glass/inbox/glow/flat/flatcyl 不投阴影
+	var shadow_casters := 0
+	for kind2 in _batches.keys():
+		if kind2 not in ["glass", "inbox", "glow", "flat", "flatcyl"]:
+			shadow_casters += (_batches[kind2]["t"] as Array).size()
 	print("[WB] batches=", _batches.size(), " instances=", total, " (", ", ".join(parts),
 		") labels=", _label_count, " collision_shapes=", _body.get_child_count(),
+		" shadow_casters=", shadow_casters,
 		" est_draw_calls=", _batches.size() + _label_count)
 	for kind in _batches.keys():
 		var data: Dictionary = _batches[kind]
@@ -209,6 +216,7 @@ static func finalize() -> void:
 		mmi.name = "Batch_" + kind
 		mmi.multimesh = mm
 		mmi.material_override = _material(kind)
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if kind in ["glass", "inbox"] else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		# v0.1.2 glow(室内灯/屏幕)与 flat/flatcyl(地面薄板/圆盘)不投阴影:阴影图少画约 1/3 实例,画面不变
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if kind in ["glass", "inbox", "glow", "flat", "flatcyl"] else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		_parent.add_child(mmi)
 	_batches.clear()

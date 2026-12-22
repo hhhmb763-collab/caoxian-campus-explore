@@ -41,3 +41,4 @@
 | 代码审查修复 | CR-01~CR-44 修复（阻断4/错误13/风险多数），CR-45~65 优化排期下期 | `docs/code-review.md`、`docs/code-review-fixed.md` | 步行进门 14/14、假服务器 47 断言、集成自测 20 项；真机未验证 |
 
 | v0.1.1 修复 | 楼梯穿模、电车滑动视角、120 帧上限、主角走路动画、第三人称相机枢轴 | interior/vehicle/player/settings/main | headless+自测+截图 docs/walk_anim.png；真机待测 |
+| v0.1.2 大更新 | 真实人物 Quaternius CC0 主角/NPC（Q版备份 assets/backup+tag/分支，设置回滚）、情侣/老师/动物/成群气泡/雨伞、直升机、停车场汽车驾驶、三载具第一人称内饰+人称继承、复位按钮、路灯81盏自动、雪人、看台移东侧、篮球场竖向、宿舍间距、音效+场景环境音（含延迟雷声）、游戏内更新检测下载、设置更新日志、拍照入相册、性能优化（碰撞-12.4%/阴影实例-27.8%，不降画质） | npc/player/vehicle/helicopter/weather/campus/landmarks/audio_manager/update_checker/settings | headless+自测+截图 docs/v012_*.png；真机待测，FileProvider 安装待 CI 模板补丁 |

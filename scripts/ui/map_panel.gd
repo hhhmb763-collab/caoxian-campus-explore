@@ -172,6 +172,12 @@ func _rebuild_entries() -> void:
 		"teleport_yaw": float(spawn.get("yaw_deg", 0.0)),
 		"nav_pos": Vector3(gx, 0.3, gz),
 	})
+	_entries.append({
+		"name": "操场直升机", "kind": "area", "type": "heli",
+		"x": 129.0, "z": 47.0, "w": 14.0, "d": 14.0,
+		"teleport_pos": Vector3(122, 0.3, 47), "teleport_yaw": 90.0,
+		"nav_pos": Vector3(122, 0.3, 47),
+	})
 	_canvas.entries = _entries
 	_canvas.roads = data.get("roads", [])
 	_canvas.selected_name = ""
@@ -500,11 +506,11 @@ class MapCanvas:
 			"basketball":
 				draw_rect(rect, Color.html("#9a958a"))
 				var s := _scale()
-				for ix in range(3):
-					for iz in range(3):
-						var cx: float = rect.position.x + (14.0 + ix * ((float(e.get("w", 0.0)) - 28.0) * 0.5)) * s
-						var cy: float = rect.position.y + (7.5 + iz * ((float(e.get("d", 0.0)) - 15.0) * 0.5)) * s
-						var cell := Rect2(Vector2(cx, cy) - Vector2(14, 7.5) * s, Vector2(28, 15) * s)
+				for ix in range(6):
+					for iz in range(2):
+						var cx: float = rect.position.x + (7.5 + ix * 18.0) * s
+						var cy: float = rect.position.y + (14.0 + iz * 32.0) * s
+						var cell := Rect2(Vector2(cx, cy) - Vector2(7.5, 14) * s, Vector2(15, 28) * s)
 						var c := Color.html("#c05a4a") if (ix + iz) % 2 == 0 else Color.html("#4e9a6a")
 						draw_rect(cell, c)
 						draw_rect(cell, Color(1, 1, 1, 0.7), false, 1.0)

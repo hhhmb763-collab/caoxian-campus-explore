@@ -156,85 +156,93 @@ static func _gate() -> void:
 
 
 # ---------------------------------------------------------------- 操场看台
-## 操场中心 (129,47)，92×171，西缘 x=83。看台在西侧中部，座位朝东，
-## 前排 x≈85.5 向西逐级升高，背景墙在 x≈75（教学楼东缘 x=71 之东）。
+## v0.1.2 用户实景修正：看台整体由操场西侧移至东侧（对面），座位朝西正对操场。
+## 操场中心 (129,47)，92×171，东缘 x=175。看台在东侧中部：前排 x≈172.8 向东逐级升高，
+## 背景墙 x=183（东围墙 x=213.5 以西），顶棚东缘 x≈184。坐标为原西侧布局关于 x=129 镜像，
+## 碰撞随视觉同步镜像；数据表 data/campus.json "stand" 条目同步（中心 177,47）。
+## 打卡点在 main.gd CHECKIN_POINTS（本文件无打卡定义），建议 main 侧改为 (168,47) 半径 9。
 static func _stand() -> void:
 	var cz := 47.0
 	var tiers := 8
 	var tier_top: Array[float] = []
-	# 阶梯看台主体（碰撞，可逐级走上）
+	# 阶梯看台主体（碰撞，可逐级走上；前排西、后排东）
 	for i in range(tiers):
 		var top := 0.9 + i * 0.55
 		tier_top.append(top)
-		var tx := 85.2 - i * 1.18
+		var tx := 172.8 + i * 1.18
 		var c := C_STONE_LIGHT if i % 2 == 0 else C_STONE
 		WB.box(Vector3(tx, top * 0.5, cz), Vector3(1.25, top, 50.0), c, true)
-	# CR-26：前挡墙在中央红毯与两条走道处留 3m 入口（其余段保留），入口外加两级台阶上首排
+	# 前挡墙在中央红毯与两条走道处留 3m 入口（其余段保留），入口外加两级台阶上首排
 	var gap_centers: Array[float] = [cz - 10.5, cz, cz + 10.5]
 	var wall_cursor := cz - 25.0
 	for gap_c in gap_centers:
 		var seg_len: float = (gap_c - 1.5) - wall_cursor
 		if seg_len > 0.05:
-			WB.box(Vector3(86.15, 0.45, wall_cursor + seg_len * 0.5), Vector3(0.6, 0.9, seg_len), C_STONE, true)
+			WB.box(Vector3(171.85, 0.45, wall_cursor + seg_len * 0.5), Vector3(0.6, 0.9, seg_len), C_STONE, true)
 		wall_cursor = gap_c + 1.5
-		WB.box(Vector3(87.35, 0.15, gap_c), Vector3(1.1, 0.3, 3.0), C_STONE_LIGHT, true)
-		WB.box(Vector3(86.75, 0.3, gap_c), Vector3(0.9, 0.6, 3.0), C_STONE_LIGHT, true)
+		WB.box(Vector3(170.65, 0.15, gap_c), Vector3(1.1, 0.3, 3.0), C_STONE_LIGHT, true)
+		WB.box(Vector3(171.25, 0.3, gap_c), Vector3(0.9, 0.6, 3.0), C_STONE_LIGHT, true)
 	var tail_len: float = (cz + 25.0) - wall_cursor
 	if tail_len > 0.05:
-		WB.box(Vector3(86.15, 0.45, wall_cursor + tail_len * 0.5), Vector3(0.6, 0.9, tail_len), C_STONE, true)
+		WB.box(Vector3(171.85, 0.45, wall_cursor + tail_len * 0.5), Vector3(0.6, 0.9, tail_len), C_STONE, true)
 	for s: float in [-1.0, 1.0]: # 两侧翼墙
-		WB.box(Vector3(80.5, 2.5, cz + s * 25.2), Vector3(10.5, 5.0, 0.6), C_STONE_LIGHT, true)
-	# 座椅：长椅段阵列，黄/蓝/红三色分区（沿 z 南→北：红/蓝/黄），留两条走道
+		WB.box(Vector3(177.5, 2.5, cz + s * 25.2), Vector3(10.5, 5.0, 0.6), C_STONE_LIGHT, true)
+	# 座椅：长椅段阵列，黄/蓝/红三色分区（沿 z 南→北：红/蓝/黄），留两条走道。
+	# v0.1.2 性能：座椅视觉逐段保留，碰撞按排合并为 3 段长盒（避开走道），
+	# 碰撞形状 112 -> 24，座面高度/可站立范围不变。
 	var zone_colors: Array[Color] = [Color.html("#d93a2b"), Color.html("#2b5fc7"), Color.html("#f2c230")]
 	for i in range(tiers):
-		var tx := 85.2 - i * 1.18
+		var tx := 172.8 + i * 1.18
 		for j in range(16):
 			if j == 4 or j == 11:
 				continue # 走道
 			var seat_z := cz - 22.5 + j * 3.0
 			var zone := 0 if j < 5 else (1 if j < 11 else 2)
-			WB.box(Vector3(tx - 0.12, tier_top[i] + 0.26, seat_z), Vector3(0.62, 0.52, 2.55), zone_colors[zone], true)
-	# 走道斜坡面 + 中央红毯坡道
-	# CR-26：走道/红毯斜坡带碰撞（台阶高差 0.55m 超 floor_snap，靠斜坡逐级可走上顶排）
+			WB.box(Vector3(tx + 0.12, tier_top[i] + 0.26, seat_z), Vector3(0.62, 0.52, 2.55), zone_colors[zone])
+		# 合并碰撞段：j 0-3 / 5-10 / 12-15 三段（中心/长度与座椅段外廓一致）
+		for seg in [[cz - 18.0, 11.55], [cz, 17.55], [cz + 18.0, 11.55]]:
+			WB.collide_box(Vector3(tx + 0.12, tier_top[i] + 0.26, seg[0]), Vector3(0.62, 0.52, seg[1]))
+	# 走道斜坡面 + 中央红毯坡道（西低东高，带碰撞逐级可走上顶排）
 	for az: float in [cz - 10.5, cz + 10.5]:
-		WB.box_rot(Vector3(80.7, 2.95, az), Vector3(9.6, 0.14, 2.4), Color.html("#8f8b7e"), Vector3(0, 0, -0.43), true)
-	WB.box_rot(Vector3(80.7, 2.98, cz), Vector3(9.6, 0.1, 3.0), C_RED, Vector3(0, 0, -0.43), true)
+		WB.box_rot(Vector3(177.3, 2.95, az), Vector3(9.6, 0.14, 2.4), Color.html("#8f8b7e"), Vector3(0, 0, 0.43), true)
+	WB.box_rot(Vector3(177.3, 2.98, cz), Vector3(9.6, 0.1, 3.0), C_RED, Vector3(0, 0, 0.43), true)
 	# 主席台桌（前排中央）
 	for i in range(3):
-		WB.box(Vector3(85.3, 1.35, cz - 4.4 + i * 4.4), Vector3(0.9, 0.85, 3.8), Color.html("#7a4a2b"), true)
+		WB.box(Vector3(172.7, 1.35, cz - 4.4 + i * 4.4), Vector3(0.9, 0.85, 3.8), Color.html("#7a4a2b"), true)
 
-	# 舞台背景墙（碰撞）+ 奥运五环（彩色圆盘+墙色内盘描边，朝东）
-	WB.box(Vector3(75.0, 4.75, cz), Vector3(0.6, 9.5, 38.0), Color.html("#e8e4d8"), true)
-	WB.box(Vector3(75.0, 9.72, cz), Vector3(0.9, 0.45, 38.6), C_ROOF) # 墙顶压边
+	# 舞台背景墙（碰撞）+ 奥运五环（彩色圆盘+墙色内盘描边，朝西正对操场）
+	WB.box(Vector3(183.0, 4.75, cz), Vector3(0.6, 9.5, 38.0), Color.html("#e8e4d8"), true)
+	WB.box(Vector3(183.0, 9.72, cz), Vector3(0.9, 0.45, 38.6), C_ROOF) # 墙顶压边
 	var ring_colors: Array[Color] = [
 		Color.html("#2b5fc7"), Color.html("#222222"), Color.html("#d93a2b"), # 上排 蓝黑红
 		Color.html("#f2c230"), Color.html("#2e9e4f"), # 下排 黄绿
 	]
-	var ring_z: Array[float] = [cz - 4.4, cz, cz + 4.4, cz - 2.2, cz + 2.2]
+	# 朝西观看时五环左右顺序与原朝东一致（镜像后 z 顺序反转，保持蓝在观众左侧=南侧）
+	var ring_z: Array[float] = [cz + 4.4, cz, cz - 4.4, cz + 2.2, cz - 2.2]
 	var ring_y: Array[float] = [8.25, 8.25, 8.25, 7.05, 7.05]
 	for i in range(5):
-		WB.sphere(Vector3(75.42, ring_y[i], ring_z[i]), Vector3(0.22, 2.1, 2.1), ring_colors[i])
-		WB.sphere(Vector3(75.52, ring_y[i], ring_z[i]), Vector3(0.22, 1.48, 1.48), Color.html("#e8e4d8"))
+		WB.sphere(Vector3(182.58, ring_y[i], ring_z[i]), Vector3(0.22, 2.1, 2.1), ring_colors[i])
+		WB.sphere(Vector3(182.48, ring_y[i], ring_z[i]), Vector3(0.22, 1.48, 1.48), Color.html("#e8e4d8"))
 
-	# 背景墙山水壁画（五环下方：青绿山形折面 + 红日，运动会帧）
+	# 背景墙山水壁画（五环下方：青绿山形折面 + 红日，运动会帧，朝西）
 	for i in range(5):
 		var mz := cz - 13.0 + i * 6.5
-		WB.box_rot(Vector3(75.38, 3.1, mz), Vector3(0.14, 3.4, 4.6), Color.html("#4e7d5a"), Vector3(0.6 if i % 2 == 0 else -0.6, 0, 0))
-	WB.sphere(Vector3(75.4, 5.6, cz - 11.0), Vector3(0.18, 1.5, 1.5), C_RED)
+		WB.box_rot(Vector3(182.62, 3.1, mz), Vector3(0.14, 3.4, 4.6), Color.html("#4e7d5a"), Vector3(0.6 if i % 2 == 0 else -0.6, 0, 0))
+	WB.sphere(Vector3(182.6, 5.6, cz + 11.0), Vector3(0.18, 1.5, 1.5), C_RED)
 	# 走道扶手
 	for az2: float in [cz - 12.0, cz - 9.0, cz + 9.0, cz + 12.0]:
-		WB.box_rot(Vector3(80.7, 3.75, az2), Vector3(9.6, 0.09, 0.09), C_SILVER, Vector3(0, 0, -0.43))
-	# 顶棚：后立柱 + 斜顶（东缘抬高）+ 斜撑 + 前沿横梁挂红横幅
+		WB.box_rot(Vector3(177.3, 3.75, az2), Vector3(9.6, 0.09, 0.09), C_SILVER, Vector3(0, 0, 0.43))
+	# 顶棚：后立柱（东侧）+ 斜顶（西缘抬高）+ 斜撑 + 前沿横梁挂红横幅（朝西）
 	for i in range(5):
 		var pz := cz - 20.0 + i * 10.0
-		WB.cyl(Vector3(75.9, 5.5, pz), Vector3(0.36, 11.0, 0.36), C_FRAME, true)
-		WB.box_rot(Vector3(81.2, 10.55, pz), Vector3(11.0, 0.18, 0.18), C_FRAME, Vector3(0, 0, 0.13))
-	WB.box_rot(Vector3(80.8, 11.3, cz), Vector3(13.5, 0.28, 54.0), C_ROOF, Vector3(0, 0, 0.175), true)
-	WB.box_rot(Vector3(80.8, 11.06, cz), Vector3(13.5, 0.1, 54.0), C_STONE_LIGHT, Vector3(0, 0, 0.175))
-	WB.box(Vector3(86.9, 10.15, cz), Vector3(0.3, 1.35, 30.0), C_FRAME) # 前沿横梁
-	WB.box(Vector3(87.12, 10.15, cz), Vector3(0.14, 1.2, 24.0), C_RED) # 红横幅
-	WB.sign_label("曹县高级技工学校运动会", Vector3(87.28, 10.15, cz), 0.85, Color.WHITE, PI / 2.0)
-	WB.sign_label("看台", Vector3(80.5, 3.6, cz + 25.62), 1.1, C_ROOF, 0.0)
+		WB.cyl(Vector3(182.1, 5.5, pz), Vector3(0.36, 11.0, 0.36), C_FRAME, true)
+		WB.box_rot(Vector3(176.8, 10.55, pz), Vector3(11.0, 0.18, 0.18), C_FRAME, Vector3(0, 0, -0.13))
+	WB.box_rot(Vector3(177.2, 11.3, cz), Vector3(13.5, 0.28, 54.0), C_ROOF, Vector3(0, 0, -0.175), true)
+	WB.box_rot(Vector3(177.2, 11.06, cz), Vector3(13.5, 0.1, 54.0), C_STONE_LIGHT, Vector3(0, 0, -0.175))
+	WB.box(Vector3(171.1, 10.15, cz), Vector3(0.3, 1.35, 30.0), C_FRAME) # 前沿横梁
+	WB.box(Vector3(170.88, 10.15, cz), Vector3(0.14, 1.2, 24.0), C_RED) # 红横幅
+	WB.sign_label("曹县高级技工学校运动会", Vector3(170.72, 10.15, cz), 0.85, Color.WHITE, -PI / 2.0)
+	WB.sign_label("看台", Vector3(177.5, 3.6, cz + 25.62), 1.1, C_ROOF, 0.0)
 
 
 # ---------------------------------------------------------------- 中央广场
@@ -337,10 +345,11 @@ static func _training_and_north() -> void:
 		WB.box(Vector3(-155.0, 11.0, south_z + 0.28), Vector3(1.7, 10.0, 0.22), C_RED, true)
 		WB.sign_label("实\n训\n育\n人", Vector3(-155.0, 11.0, south_z + 0.5), 1.15, Color.WHITE, 0.0)
 	# 北排宿舍 + 食堂：南立面顶部蓝底白字招牌（与入口招牌带呼应）
+	# v0.1.2 北排拉开间距后坐标与 data/campus.json 同步
 	var north: Array = [
-		["党校宿舍", -133.0, -124.0, 20.4], ["食堂", -46.0, -118.0, 12.0],
-		["女生宿舍", 33.0, -125.0, 20.4], ["男生宿舍", 98.0, -125.0, 20.4],
-		["职高宿舍", 168.0, -125.0, 20.4],
+		["党校宿舍", -162.5, -124.0, 20.4], ["食堂", -76.5, -118.0, 12.0],
+		["女生宿舍", 6.5, -125.0, 20.4], ["男生宿舍", 83.5, -125.0, 20.4],
+		["职高宿舍", 161.5, -125.0, 20.4],
 	]
 	for row in north:
 		var nm: String = row[0]

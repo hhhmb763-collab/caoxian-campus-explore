@@ -1,0 +1,41 @@
+Quaternius Universal Base Characters + Universal Animation Library 1 (UAL1)
+===========================================================================
+
+Source:
+  - Universal Base Characters: https://quaternius.itch.io/universal-base-characters
+  - Universal Animation Library: https://quaternius.itch.io/universal-animation-library
+  - Author: Quaternius (https://quaternius.com)
+
+Files in this repository derived from the above packs:
+  - quaternius_character_male.glb    (NPC, decimated from Superhero Male FullBody)
+  - quaternius_character_female.glb  (NPC, decimated from Superhero Female FullBody)
+  - quaternius_player_male.glb       (player, full-resolution Superhero Male FullBody)
+  - quaternius_animations.glb        (UAL1 subset: Walk/Walk_Formal/Jog/Sprint/Idle/
+                                      Idle_Talking/Sitting_Idle/Sitting_Talking/Driving/
+                                      Jump_Start/Jump_Loop/Jump_Land; finger-bone and
+                                      scale channels removed, keyframes downsampled to ~15 fps)
+  - ../textures/character_*.jpg      (school-uniform / teacher outfits repainted from the
+                                      original base-color textures by UV region)
+
+Modifications: mesh decimation (NPC), removal of unused UV/color channels and
+normal/roughness maps, texture repaint/downscale (NPC 512, player 1024),
+animation subsetting/downsampling as noted above. No other assets from these
+packs are included.
+
+License (as shipped inside both packs, License_Standard.txt / License.txt):
+-------------------------------------------------------
+License:
+CC0 1.0 Universal (CC0 1.0)
+Public Domain Dedication
+https://creativecommons.org/publicdomain/zero/1.0/
+
+------------------------------------------------------
+Models by @Quaternius
+Consider supporting me on Patreon!
+
+https://www.patreon.com/quaternius
+
+-------------------------------------------------------
+Join the Discord Server:
+
+https://discord.gg/vJqnRUYRfT

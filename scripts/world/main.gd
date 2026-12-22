@@ -9,7 +9,19 @@ var _hud: HUD
 var _panel: SettingsPanel
 var _perf: PerfOverlay
 var _weather: WeatherSystem
+var _audio: AudioManager
+var _audio_vehicle: String = "" ## 当前循环音载具 ""/ebike/car/helicopter
+var _is_indoor: bool = false ## 脚步声室内外判定（_update_location 维护）
+var _step_accum: float = 0.0
+var _was_on_floor: bool = true
+var _prev_vy: float = 0.0
+var _prev_hour_int: int = -1
 var _bike: EBike
+var _heli: Helicopter
+var _cars: Array = [] ## EBike.SedanCar 列表（停车场逐辆可驾驶）
+var _update_checker: UpdateChecker
+var _spawn_pos: Vector3 = Vector3(-50, 0.3, 152)
+var _spawn_yaw_deg: float = 0.0
 var _sun: DirectionalLight3D
 var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
@@ -54,8 +66,8 @@ var _toast_timer: float = 0.0
 # [名称, x, z, 半径];CR-30 校门点移到门楼处(z=138)半径6,距出生点(z=152)14m不再出生自动打卡
 const CHECKIN_POINTS := [
 	["校门", -50.0, 138.0, 6.0], ["中央广场", -46.0, 58.0, 9.0], ["主楼", -46.0, 26.0, 9.0],
-	["400m操场", 86.0, 47.0, 9.0], ["篮球场", 137.0, -34.0, 9.0], ["教学楼1", 33.0, 123.0, 9.0],
-	["实训楼1", -133.0, 119.0, 9.0], ["食堂", -46.0, -111.0, 9.0], ["艺体楼", 33.0, -26.0, 9.0],
+	["400m操场", 168.0, 47.0, 9.0], ["篮球场", 137.0, -34.0, 9.0], ["教学楼1", 33.0, 123.0, 9.0],
+	["实训楼1", -133.0, 119.0, 9.0], ["食堂", -76.5, -111.0, 9.0], ["艺体楼", 33.0, -26.0, 9.0],
 	["党校", -133.0, -26.0, 9.0],
 ]
 
@@ -67,9 +79,11 @@ func _ready() -> void:
 	_setup_props()
 	_setup_player()
 	_setup_weather()
+	_setup_audio()
 	_setup_npcs()
 	_setup_talkable()
 	_setup_bike()
+	_setup_heli()
 	_setup_extras()
 	_setup_ui()
 	_apply_settings()
@@ -225,26 +239,20 @@ func _setup_trees() -> void:
 		body.add_child(cs)
 
 func _setup_cars() -> void:
-	# 停车场停几辆 Kenney 轿车（长约2.55m ×1.8 ≈ 4.6m），带盒碰撞
-	var scene: PackedScene = load("res://assets/models/kenney-sedan.glb")
-	if scene == null:
-		return
-	var body := StaticBody3D.new()
-	body.name = "CarCollision"
-	add_child(body)
-	var shape := BoxShape3D.new()
-	shape.size = Vector3(1.8, 1.5, 4.6)
+	# 停车场 4 辆 Kenney 轿车逐辆可驾驶（v0.1.2，不召唤）：每辆独立
+	# SedanCar（自带碰撞/车轮转向滚动/环绕相机），开走后车位空着。
 	var xs := [-70.0, -58.0, -34.0, -22.0]
+	var tints := [Color.WHITE, Color(0.75, 0.85, 1.0),
+		Color(1.0, 0.8, 0.78), Color(0.82, 0.84, 0.88)]
 	for i in xs.size():
-		var car: Node3D = scene.instantiate()
-		car.scale = Vector3.ONE * 1.8
-		car.position = Vector3(xs[i], 0.16, -72.0 if i % 2 == 0 else -44.0)
-		car.rotation.y = PI if i % 2 == 0 else 0.0
+		var car: CharacterBody3D = EBike.SedanCar.new()
+		car.name = "SedanCar%d" % i
 		add_child(car)
-		var cs := CollisionShape3D.new()
-		cs.shape = shape
-		cs.position = car.position + Vector3(0, 0.75, 0)
-		body.add_child(cs)
+		# z=-72 行车头朝北(yaw 180)、z=-44 行车头朝南(yaw 0)，与原停放一致
+		car.setup(Vector3(xs[i], 0.0, -72.0 if i % 2 == 0 else -44.0),
+				180.0 if i % 2 == 0 else 0.0, tints[i])
+		car.driving_changed.connect(func(_d: bool) -> void: _refresh_vehicle_ui())
+		_cars.append(car)
 
 # ---------------------------------------------------------------- 玩家/天气/NPC/载具
 func _setup_player() -> void:
@@ -252,7 +260,9 @@ func _setup_player() -> void:
 	_player.name = "Player"
 	add_child(_player)
 	var spawn: Dictionary = Campus.data().get("spawn", {"x": -50, "z": 152, "yaw_deg": 0})
-	_player.setup(Vector3(float(spawn["x"]), 0.3, float(spawn["z"])), float(spawn.get("yaw_deg", 0)))
+	_spawn_pos = Vector3(float(spawn["x"]), 0.3, float(spawn["z"]))
+	_spawn_yaw_deg = float(spawn.get("yaw_deg", 0))
+	_player.setup(_spawn_pos, _spawn_yaw_deg)
 
 func _setup_weather() -> void:
 	_weather = WeatherSystem.new()
@@ -262,6 +272,15 @@ func _setup_weather() -> void:
 	_weather.set_target(_player)
 	if _settings.weather != "sunny":
 		_weather.set_weather(_settings.weather)
+
+## 音效管理器（v0.1.2）：环境音按位置/天气/小时/驾驶状态自动判定；
+## 雷声二选一用 WeatherSystem 自带延迟雷声，此处不调 audio.thunder()
+## 避免双响（见报告）。音量变量供设置页接（master/sfx/ambient/muted）。
+func _setup_audio() -> void:
+	_audio = AudioManager.new()
+	_audio.name = "Audio"
+	add_child(_audio)
+	_audio.warm_up.call_deferred() # 预加载音效，避首次播放卡顿
 
 func _npc_routes() -> Array:
 	# CR-34 巡逻路线避让:广场环线内缩避长椅/宣传栏(x=-72/-20列),主干道走人行道
@@ -305,12 +324,30 @@ func _setup_bike() -> void:
 	_bike.driving_changed.connect(_on_driving_changed)
 	_bike.spawn_failed.connect(func(reason: String) -> void: _show_toast(reason)) # CR-32 全占/飞行 toast
 
+func _setup_heli() -> void:
+	# 直升机停操场足球场中心（track 场地中心 129,47），机头朝西对校园
+	_heli = Helicopter.new()
+	_heli.name = "Helicopter"
+	_heli.position = Vector3(129, 0, 47)
+	_heli.rotation.y = PI / 2.0
+	add_child(_heli)
+	_heli.driving_changed.connect(func(_d: bool) -> void: _refresh_vehicle_ui())
+	_heli.exit_denied.connect(func(reason: String) -> void: _show_toast(reason))
+
 # ---------------------------------------------------------------- UI
 func _setup_ui() -> void:
 	_hud = HUD.new()
 	add_child(_hud)
 	_hud.bind_player(_player)
 	_bike.set_joystick(_hud.joystick)
+	_heli.set_joystick(_hud.joystick)
+	for car in _cars:
+		car.set_joystick(_hud.joystick)
+	_hud.reset_requested.connect(_reset_to_spawn)
+	_hud.horn_requested.connect(_honk)
+	_hud.ui_clicked.connect(func() -> void: _audio.ui_click())
+	_hud.lift_changed.connect(func(dir: float, pressed: bool) -> void:
+		_heli.set_vertical(dir, pressed))
 	_perf = PerfOverlay.new()
 	add_child(_perf)
 	_perf.bind(_player, _settings)
@@ -354,6 +391,18 @@ func _setup_ui() -> void:
 	_minimap.bind_player(_player)
 	_setup_bike_buttons()
 	_setup_side_buttons()
+	_setup_update_checker()
+
+func _setup_update_checker() -> void:
+	_update_checker = UpdateChecker.new()
+	add_child(_update_checker)
+	# 启动自动检查（无网静默）；截图校验模式不联网
+	var shot := false
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--shot="):
+			shot = true
+	if not shot:
+		_update_checker.start_auto_check(2.5)
 
 func _bike_button(text: String, right: float, bottom: float) -> Button:
 	var btn := Button.new()
@@ -386,6 +435,7 @@ func _bike_button(text: String, right: float, bottom: float) -> Button:
 	btn.add_theme_stylebox_override("normal", s)
 	btn.add_theme_stylebox_override("hover", s)
 	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.pressed.connect(func() -> void: _audio.ui_click())
 	return btn
 
 func _setup_bike_buttons() -> void:
@@ -403,36 +453,172 @@ func _setup_bike_buttons() -> void:
 	layer.add_child(_btn_spawn)
 	_btn_drive = _bike_button("驾驶", -228, -316)
 	_btn_drive.visible = false
-	_btn_drive.pressed.connect(func() -> void:
-		if _player.flying:
-			_player.toggle_fly(true)
-		if not _bike.start_driving(_player):
-			_show_toast("离电车太远,靠近一点再驾驶"))
+	_btn_drive.pressed.connect(_try_drive_nearest)
 	layer.add_child(_btn_drive)
 	_btn_exit = _bike_button("下车", -228, -316)
 	_btn_exit.visible = false
-	_btn_exit.pressed.connect(func() -> void: _bike.stop_driving())
+	_btn_exit.pressed.connect(_try_exit_vehicle)
 	layer.add_child(_btn_exit)
 	_btn_light = _bike_button("车灯", -124, -316)
 	_btn_light.visible = false
 	_btn_light.pressed.connect(func() -> void: _bike.toggle_light())
 	layer.add_child(_btn_light)
 
-func _on_driving_changed(driving: bool) -> void:
-	_btn_exit.visible = driving
-	_btn_light.visible = driving
-	_btn_spawn.visible = not driving
+func _on_driving_changed(_driving: bool) -> void:
+	_refresh_vehicle_ui()
+
+## 当前驾驶的载具种类："" / bike / car / heli（互斥，至多一种）
+func _driving_kind() -> String:
+	if _heli != null and _heli.driving:
+		return "heli"
+	for car in _cars:
+		if car.driving:
+			return "car"
+	if _bike != null and _bike.driving:
+		return "bike"
+	return ""
+
+func _active_car() -> CharacterBody3D:
+	for car in _cars:
+		if car.driving:
+			return car
+	return null
+
+## 载具 UI 总刷新：下车/下机按钮、车灯、电车生成、HUD 驾驶模式、天气跟随。
+func _refresh_vehicle_ui() -> void:
+	var kind := _driving_kind()
+	var driving := not kind.is_empty()
+	if _btn_exit == null:
+		return
 	if driving and _player.flying:
 		_player.toggle_fly(true)
-	# CR-09 天气跟随目标驾驶时切电车(玩家本体亦每帧同步,双保险)
+	_btn_exit.visible = driving
+	_btn_exit.text = "下机" if kind == "heli" else "下车"
+	_btn_light.visible = kind == "bike"
+	_btn_spawn.visible = not driving
+	if _hud != null:
+		_hud.set_vehicle_ui(kind)
+	# 人称继承：上车保持上车前人称（一人称上车即第一人称驾驶），
+	# 驾驶中视角钮切换同步 _third_person，下车步行恢复当前人称。
+	_apply_vehicle_view()
+	_sync_vehicle_audio(kind)
 	if _weather != null:
-		_weather.set_target(_bike if driving else _player)
+		var target: Node3D = _player
+		if kind == "heli":
+			target = _heli
+		elif kind == "car":
+			target = _active_car()
+		elif kind == "bike":
+			target = _bike
+		_weather.set_target(target)
+
+## 当前驾驶载具套用全局人称状态（步行/驾驶共用 _third_person）。
+func _apply_vehicle_view() -> void:
+	var fp := not _third_person
+	match _driving_kind():
+		"bike":
+			_bike.set_first_person(fp)
+		"car":
+			_active_car().set_first_person(fp)
+		"heli":
+			_heli.set_first_person(fp)
+
+## 载具循环音开关同步（种类变化时旧停新启，速度音高在 _process 喂）。
+func _sync_vehicle_audio(kind: String) -> void:
+	var mapped: String = {"bike": "ebike", "car": "car", "heli": "helicopter"}.get(kind, "")
+	if mapped == _audio_vehicle:
+		return
+	if not _audio_vehicle.is_empty():
+		_audio.vehicle_loop(_audio_vehicle, false)
+	_audio_vehicle = mapped
+	if not mapped.is_empty():
+		_audio.vehicle_loop(mapped, true)
+
+## 鸣笛（HUD 喇叭钮 / H 键，驾驶电车/汽车时）。
+func _honk() -> void:
+	if _driving_kind() in ["bike", "car"]:
+		_audio.horn()
+
+## 靠近的载具入口：电车 2.5m / 汽车 3.8m / 直升机 5.5m，取最近者驾驶。
+func _nearest_vehicle() -> String:
+	if _player.flying or not _driving_kind().is_empty():
+		return ""
+	var best := ""
+	var best_dist := INF
+	if _bike.is_spawned() and _bike.distance_to_player(_player) < 2.5:
+		best = "bike"
+		best_dist = _bike.distance_to_player(_player)
+	for car in _cars:
+		var d: float = car.distance_to_player(_player)
+		if d < 3.8 and d < best_dist:
+			best = "car"
+			best_dist = d
+	var hd: float = _heli.distance_to_player(_player)
+	if hd < 5.5 and hd < best_dist:
+		best = "heli"
+	return best
+
+func _try_drive_nearest() -> void:
+	match _nearest_vehicle():
+		"bike":
+			_bike.start_driving(_player)
+		"car":
+			for car in _cars:
+				if car.distance_to_player(_player) < 3.8:
+					car.start_driving(_player)
+					break
+		"heli":
+			_heli.start_driving(_player)
+			_show_toast("旋翼加速中，升降按钮/空格上升")
+		_:
+			_show_toast("靠近电车/汽车/直升机再驾驶")
+
+func _try_exit_vehicle() -> void:
+	match _driving_kind():
+		"bike":
+			_bike.stop_driving()
+		"car":
+			_active_car().stop_driving()
+		"heli":
+			_heli.stop_driving() # 未落地停稳会 exit_denied toast
+
+## 复位（HUD 快捷区）：退出驾驶/飞行，载具留原地（直升机空中自动缓降），
+## 传送回出生点并重置朝向/速度（Player.teleport 含速度清零+插值重置）。
+func _reset_to_spawn() -> void:
+	if _bike.driving:
+		_bike.detach_for_teleport()
+	if _heli.driving:
+		_heli.detach_for_teleport()
+	for car in _cars:
+		if car.driving:
+			car.detach_for_teleport()
+	if _talking != null:
+		_end_talk()
+	if _player.flying:
+		_player.toggle_fly(true)
+	_player.teleport(_spawn_pos, _spawn_yaw_deg)
+	_nav_target = Vector3.INF
+	_refresh_vehicle_ui()
+	_show_toast("已复位到出生点")
 
 ## CR-09 有效位置:驾驶中用电车坐标,其余用玩家坐标(天气/打卡/地点/对话共用)
 func _effective_pos() -> Vector3:
-	if _bike != null and _bike.driving:
-		return _bike.global_position
+	match _driving_kind():
+		"heli":
+			return _heli.global_position
+		"car":
+			return _active_car().global_position
+		"bike":
+			return _bike.global_position
 	return _player.global_position
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key := (event as InputEventKey).physical_keycode
+		if key == KEY_V:
+			_toggle_view()
+		elif key == KEY_H:
+			_honk()
 
 ## CR-06 安卓返回键(project.godot quit_on_go_back=false):依次关地图/设置/对话,都关才退出
 func _notification(what: int) -> void:
@@ -444,7 +630,9 @@ func _notification(what: int) -> void:
 		return
 	if what != NOTIFICATION_WM_GO_BACK_REQUEST:
 		return
-	if _map != null and _map.is_open():
+	if _update_checker != null and _update_checker.is_dialog_open():
+		_update_checker.close_dialog()
+	elif _map != null and _map.is_open():
 		_map.close_map()
 	elif _panel != null and _panel.is_open():
 		_panel.close_panel()
@@ -460,6 +648,9 @@ func _apply_settings() -> void:
 	_sun.directional_shadow_max_distance = [0.0, 320.0, 700.0][_settings.shadow_level]
 	_player.camera.far = _settings.view_distance # CR-33 far 统一读设置,不设200下限
 	_bike.set_camera_far(_settings.view_distance) # CR-33 电车相机同数值
+	_heli.set_camera_far(_settings.view_distance)
+	for car in _cars:
+		car.set_camera_far(_settings.view_distance)
 	var show: int = mini(_settings.npc_count(), _npcs.size())
 	for i in _npcs.size():
 		_npcs[i].set_active(i < show) # CR-34 隐藏停动画,不只关脚本
@@ -474,22 +665,72 @@ func _process(delta: float) -> void:
 	if _bike == null or _player == null:
 		return
 	# CR-05 模态打开时 HUD/玩家键盘/电车键盘全禁用(触屏+键盘双路隔离)
-	var modal_open: bool = _panel.is_open() or _map.is_open()
+	var modal_open: bool = _panel.is_open() or _map.is_open() \
+		or (_update_checker != null and _update_checker.is_dialog_open())
 	_hud.set_input_enabled(not modal_open)
-	# 驾驶中玩家输入全关：右半屏拖动归电车环绕相机，不再暗中转玩家朝向
-	_player.set_input_enabled(not modal_open and not _bike.driving)
+	# 驾驶中玩家输入全关：右半屏拖动归载具环绕相机，不再暗中转玩家朝向
+	var kind := _driving_kind()
+	_player.set_input_enabled(not modal_open and kind.is_empty())
 	_bike.set_input_enabled(not modal_open)
+	_heli.set_input_enabled(not modal_open)
+	for car in _cars:
+		car.set_input_enabled(not modal_open)
 	# 驾驶与飞行互斥
-	if _bike.driving and _player.flying:
+	if not kind.is_empty() and _player.flying:
 		_player.toggle_fly(true)
-	_btn_drive.visible = _bike.is_spawned() and not _bike.driving \
-		and _bike.distance_to_player(_player) < 2.5
+	_btn_drive.visible = not modal_open and not _nearest_vehicle().is_empty()
+	_btn_drive.text = "上机" if _nearest_vehicle() == "heli" else "驾驶"
+	# 载具状态条：速度（直升机另加高度/旋翼）
+	match kind:
+		"heli":
+			_hud.set_vehicle_status("直升机 高度 %.0fm · 速度 %.0fkm/h · 旋翼 %d%%" % [
+				_heli.altitude_m(), _heli.speed_kmh(), int(_heli.rotor_ratio() * 100.0)])
+		"car":
+			_hud.set_vehicle_status("汽车 %.0f km/h" % _active_car().speed_kmh())
+		"bike":
+			_hud.set_vehicle_status("电车 %.0f km/h" % _bike.speed_kmh())
+	_update_audio(delta, kind)
 	_update_talk()
 	_update_extras(delta)
 	_loc_timer += delta
 	if _loc_timer > 0.4:
 		_loc_timer = 0.0
 		_update_location()
+
+## 每帧音频：环境状态喂入（位置/天气/小时/驾驶）+ 载具速度音高 +
+## 脚步（移动距离计时，室内外判定）+ 跳跃/落地（地面状态边沿）。
+func _update_audio(delta: float, kind: String) -> void:
+	var mapped: String = {"bike": "ebike", "car": "car", "heli": "helicopter"}.get(kind, "")
+	_audio.set_environment(_effective_pos(), _weather.current, _hour, mapped)
+	match kind:
+		"bike":
+			_audio.set_vehicle_speed("ebike", _bike.speed_kmh() / 40.0)
+		"car":
+			_audio.set_vehicle_speed("car", _active_car().speed_kmh() / 60.0)
+		"heli": # 旋翼转速为主、空速为辅
+			_audio.set_vehicle_speed("helicopter",
+					_heli.rotor_ratio() * 0.75 + _heli.speed_kmh() / 94.0 * 0.25)
+	if not kind.is_empty() or _player.flying:
+		_was_on_floor = true
+		_prev_vy = 0.0
+		return
+	var on_floor := _player.is_on_floor()
+	var vy := _player.velocity.y
+	if _was_on_floor and not on_floor and vy > 2.0:
+		_audio.jump()
+	elif not _was_on_floor and on_floor and _prev_vy < -2.5:
+		_audio.land(clampf(-_prev_vy / 9.0, 0.2, 1.3))
+	_was_on_floor = on_floor
+	_prev_vy = vy
+	# 脚步：按移动距离触发（步幅随速度略增），室内/室外两种音色
+	var h_speed := Vector2(_player.velocity.x, _player.velocity.z).length()
+	if on_floor and h_speed > 0.8:
+		_step_accum += h_speed * delta
+		if _step_accum >= clampf(1.9 + h_speed * 0.12, 2.0, 2.9):
+			_step_accum = 0.0
+			_audio.footstep("indoor" if _is_indoor else "outdoor")
+	else:
+		_step_accum = minf(_step_accum, 1.2) # 停步后起步不久即有脚步声
 
 func _update_location() -> void:
 	var p := _effective_pos() # CR-09 驾驶中地点名跟随电车
@@ -515,6 +756,7 @@ func _update_location() -> void:
 				and p.y < height:
 			indoor = true
 			break
+	_is_indoor = indoor
 	_weather.set_indoor(indoor)
 	_player.set_indoor(indoor) # 室内缩弹簧臂，楼梯间相机不顶墙穿板
 
@@ -552,10 +794,53 @@ func _maybe_screenshot() -> void:
 			_player.teleport(Vector3(137, 0.4, -28), 180)
 		"training":
 			_player.teleport(Vector3(-133, 0.4, 136), 0)
+		"heli":
+			# 直升机驾驶视角（足球场中心，机头朝西，旋翼加速中）
+			_player.teleport(Vector3(124, 0.4, 47), 90)
+			_heli.start_driving(_player)
+			_refresh_vehicle_ui()
+		"car":
+			# 停车场轿车驾驶视角（南排车，车头朝南）
+			_player.teleport(Vector3(-55.5, 0.4, -44), 0)
+			_cars[1].start_driving(_player)
+			_refresh_vehicle_ui()
+		"fp_ebike":
+			# 电车第一人称：中央广场生成上车，仪表显示速度
+			_third_person = false
+			_player.teleport(Vector3(-46, 0.4, 72), 0)
+			_bike.spawn_beside(_player)
+			await get_tree().create_timer(0.4).timeout
+			_player.teleport(_bike.global_position + Vector3(1.6, 0.2, 0), 0)
+			_bike.start_driving(_player)
+			_refresh_vehicle_ui()
+		"fp_car":
+			# 汽车第一人称车内（南排车，车头朝南）
+			_third_person = false
+			_player.teleport(Vector3(-55.5, 0.4, -44), 0)
+			_cars[1].start_driving(_player)
+			_refresh_vehicle_ui()
+		"fp_heli":
+			# 直升机第一人称座舱（足球场中心，机头朝西）
+			_third_person = false
+			_player.teleport(Vector3(124, 0.4, 47), 90)
+			_heli.start_driving(_player)
+			_refresh_vehicle_ui()
 		"overview":
 			_player.teleport(Vector3(-50, 150, 300), 0)
 			_player.toggle_fly(true)
 	await get_tree().create_timer(1.6).timeout
+	if mode.begins_with("fp_"):
+		# 截图前注入速度/转角，让仪表/方向盘/操纵杆处于工作状态
+		match mode:
+			"fp_ebike":
+				_bike.set("_speed", 7.5)
+			"fp_car":
+				_cars[1].set("_speed", 9.0)
+				_cars[1].set("_steer", 0.32)
+			"fp_heli":
+				_heli.set("_rotor_speed", 1.0)
+		await get_tree().process_frame
+		await get_tree().process_frame
 	var img := get_viewport().get_texture().get_image()
 	img.save_png("/tmp/campus_m4_" + mode + ".png")
 	print("[M4] screenshot saved: ", mode)
@@ -563,48 +848,7 @@ func _maybe_screenshot() -> void:
 
 # ---------------------------------------------------------------- M3 功能包：昼夜/手电/路灯/视角校服/打卡/导航/拍照
 func _setup_extras() -> void:
-	# 路灯（沿主干道）：灯杆+灯头，夜晚灯头自发光
-	var pole_mm := MultiMesh.new()
-	pole_mm.transform_format = MultiMesh.TRANSFORM_3D
-	var pole_mesh := CylinderMesh.new()
-	pole_mesh.top_radius = 0.09
-	pole_mesh.bottom_radius = 0.11
-	pole_mesh.height = 6.0
-	pole_mm.mesh = pole_mesh
-	var head_mm := MultiMesh.new()
-	head_mm.transform_format = MultiMesh.TRANSFORM_3D
-	var head_mesh := SphereMesh.new()
-	head_mesh.radius = 0.32
-	head_mesh.height = 0.64
-	head_mm.mesh = head_mesh
-	var spots: Array[Vector3] = []
-	for z in range(-140, 141, 28):
-		spots.append(Vector3(-76, 0, z))
-		spots.append(Vector3(73, 0, z))
-	for x in range(-180, 181, 36):
-		spots.append(Vector3(x, 0, -99))
-	spots = _filter_spots(spots) # CR-11 路灯剔除食堂/宿舍/篮球场内点位
-	pole_mm.instance_count = spots.size()
-	head_mm.instance_count = spots.size()
-	for i in spots.size():
-		pole_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, spots[i] + Vector3(0, 3, 0)))
-		head_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, spots[i] + Vector3(0, 6.1, 0)))
-	var poles := MultiMeshInstance3D.new()
-	poles.multimesh = pole_mm
-	var pole_mat := StandardMaterial3D.new()
-	pole_mat.albedo_color = Color(0.25, 0.27, 0.3)
-	poles.material_override = pole_mat
-	add_child(poles)
-	_lamp_mat = StandardMaterial3D.new()
-	_lamp_mat.albedo_color = Color(0.9, 0.9, 0.85)
-	_lamp_mat.emission_enabled = true
-	_lamp_mat.emission = Color(1.0, 0.85, 0.55)
-	_lamp_mat.emission_energy_multiplier = 0.0
-	var heads := MultiMeshInstance3D.new()
-	heads.multimesh = head_mm
-	heads.material_override = _lamp_mat
-	heads.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(heads)
+	# 路灯由 weather.gd 新系统统一布设（81盏，昼夜自动），旧主干道灯已移除避免重叠
 	# 夜晚窗户亮灯：玻璃批次材质夜间开自发光
 	var glass_node := get_node_or_null("Batch_glass") as MultiMeshInstance3D
 	if glass_node != null:
@@ -662,6 +906,7 @@ func _side_button(text: String, y: float) -> Button:
 	btn.add_theme_stylebox_override("normal", s)
 	btn.add_theme_stylebox_override("hover", s)
 	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.pressed.connect(func() -> void: _audio.ui_click())
 	return btn
 
 func _setup_side_buttons() -> void:
@@ -784,10 +1029,13 @@ func _toggle_view() -> void:
 	_settings.third_person = _third_person
 	_settings.save_settings()
 	_apply_view()
-	_show_toast("第三人称" if _third_person else "第一人称")
+	_audio.ui_click()
+	var suffix := "驾驶" if not _driving_kind().is_empty() else ""
+	_show_toast(("第三人称" if _third_person else "第一人称") + suffix)
 
 func _apply_view() -> void:
 	_player.set_third_person(_third_person)
+	_apply_vehicle_view() # 驾驶中同步载具，下车恢复当前人称
 
 func _toggle_uniform() -> void:
 	_uniform = 1 - _uniform
@@ -796,7 +1044,8 @@ func _toggle_uniform() -> void:
 	_show_toast("校服：" + ("红白" if _uniform == 0 else "蓝黑") + "（切第三人称可见）")
 
 func _take_photo() -> void:
-	# 隐藏全部 UI 后截图，保存到 user://photos/（安卓相册需媒体权限插件，下期）
+	# 隐藏全部 UI 后截图；安卓写入系统相册 Pictures/曹县校园探索
+	# （MediaStore 分区存储免权限），失败/桌面回退 user://photos/。
 	var layers: Array[CanvasLayer] = []
 	for c in get_children():
 		if c is CanvasLayer and (c as CanvasLayer).visible:
@@ -807,16 +1056,67 @@ func _take_photo() -> void:
 	var img := get_viewport().get_texture().get_image()
 	for l in layers:
 		l.visible = true
+	var filename := "campus_%d.png" % int(Time.get_unix_time_from_system())
+	if _save_photo_to_gallery(img, filename):
+		_show_toast("照片已存入相册（Pictures/曹县校园探索）")
+		return
 	DirAccess.make_dir_recursive_absolute("user://photos")
-	var path := "user://photos/campus_%d.png" % int(Time.get_unix_time_from_system())
+	var path := "user://photos/" + filename
 	var err := img.save_png(path)
-	_show_toast("照片已保存" if err == OK else "拍照失败")
+	if err == OK:
+		_show_toast("照片已保存到 " + path
+				+ ("（相册写入失败）" if OS.has_feature("android") else ""))
+	else:
+		_show_toast("拍照失败")
+
+## 安卓 MediaStore 插入图片到 Pictures/曹县校园探索（分区存储，
+## minSdk31 无需存储权限）。JavaClassWrapper/AndroidRuntime 只在
+## 安卓构建存在，故全程 Engine.get_singleton 取，桌面直接返回 false。
+## 任一步 Java 异常或返回空都判失败，由调用方回退 user://photos。
+func _save_photo_to_gallery(img: Image, filename: String) -> bool:
+	if not OS.has_feature("android"):
+		return false
+	var runtime: Variant = Engine.get_singleton("AndroidRuntime")
+	var wrapper: Variant = Engine.get_singleton("JavaClassWrapper")
+	if runtime == null or wrapper == null:
+		return false
+	var context: Variant = runtime.getApplicationContext()
+	if context == null or wrapper.get_exception() != null:
+		return false
+	var resolver: Variant = context.getContentResolver()
+	var values_class: Variant = wrapper.wrap("android.content.ContentValues")
+	var media_class: Variant = wrapper.wrap("android.provider.MediaStore$Images$Media")
+	if resolver == null or wrapper.get_exception() != null:
+		return false
+	var values: Variant = values_class.ContentValues()
+	values.put("_display_name", filename)
+	values.put("mime_type", "image/png")
+	values.put("relative_path", "Pictures/曹县校园探索")
+	var uri: Variant = resolver.insert(media_class.EXTERNAL_CONTENT_URI, values)
+	if uri == null or wrapper.get_exception() != null:
+		return false
+	var stream: Variant = resolver.openOutputStream(uri)
+	if stream == null or wrapper.get_exception() != null:
+		resolver.delete(uri, null, null) # 清掉空条目，不留坏图
+		return false
+	stream.write(img.save_png_to_buffer())
+	stream.flush()
+	stream.close()
+	if wrapper.get_exception() != null:
+		resolver.delete(uri, null, null)
+		return false
+	return true
 
 func _on_teleport(target_name: String, pos: Vector3, yaw_deg: float) -> void:
 	# CR-31 驾驶中显式 detach(取消 pending 下车)防竞态,电车一并到身旁;飞行落回地面
 	var was_driving := _bike.driving
 	if was_driving:
 		_bike.detach_for_teleport()
+	if _heli.driving:
+		_heli.detach_for_teleport() # 飞机留原地，空中自动缓降
+	for car in _cars:
+		if car.driving:
+			car.detach_for_teleport() # 汽车留原地
 	if _talking != null:
 		_end_talk()
 	if _player.flying:
@@ -851,6 +1151,11 @@ func _update_extras(delta: float) -> void:
 		_hour = fmod(_hour + delta / 60.0, 24.0)
 		_apply_time()
 		_update_time_button()
+		var hour_int := int(_hour)
+		if _prev_hour_int >= 0 and hour_int != _prev_hour_int \
+				and hour_int >= 7 and hour_int <= 21:
+			_audio.bell() # 上下课铃（整点，教学时段）
+		_prev_hour_int = hour_int
 	if _toast_timer > 0.0:
 		_toast_timer -= delta
 		if _toast_timer <= 0.0 and _toast != null:
@@ -881,6 +1186,7 @@ func _update_extras(delta: float) -> void:
 				and Vector2(pp.x - float(pt[1]), pp.z - float(pt[2])).length() < float(pt[3]):
 			_checkins[nm] = true
 			_save_checkins()
+			_audio.checkin()
 			_show_toast("打卡成功「%s」 %d/%d" % [nm, _checkin_count(), CHECKIN_POINTS.size()])
 
 func _setup_talkable() -> void:
@@ -991,6 +1297,7 @@ func _start_talk() -> void:
 	_dialog_label.text = "同学：" + _pick_line(_talking.global_position) + "\n（点对话框关闭）"
 	_dialog_panel.visible = true
 	_btn_talk.visible = false
+	_audio.dialog()
 
 func _end_talk() -> void:
 	if _talking != null:
@@ -1018,4 +1325,4 @@ func _update_talk() -> void:
 			_talk_near = npc
 			break
 	if _btn_talk != null:
-		_btn_talk.visible = _talk_near != null and not _bike.driving
+		_btn_talk.visible = _talk_near != null and _driving_kind().is_empty()

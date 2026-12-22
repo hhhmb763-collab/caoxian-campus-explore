@@ -113,7 +113,8 @@ static func _f(v: Variant) -> float:
 
 ## 地面薄板（中心 x/z，尺寸 w/d，顶面高度 top）
 static func slab(x: float, z: float, w: float, d: float, top: float, color: Color, collide: bool = false, thickness: float = 0.2) -> void:
-	WB.box(Vector3(x, top - thickness * 0.5, z), Vector3(w, thickness, d), color, collide)
+	# v0.1.2 性能:地面薄板入 "flat" 批次不投阴影(贴地薄板阴影不可见),视觉/碰撞不变
+	WB.box(Vector3(x, top - thickness * 0.5, z), Vector3(w, thickness, d), color, collide, 0.0, "flat")
 
 static func build(parent: Node3D) -> void:
 	_parent = parent
@@ -198,6 +199,24 @@ static func _sidewalks() -> void:
 					Color.html("#3d8446") if i % 2 == 0 else Color.html("#2e6b34"))
 	# 北排宿舍前草坪带
 	_slab_clipped(18, -118, 380, 7, 0.17, col("grass"), 0.1)
+	# v0.1.2 北排五栋拉开间距后,楼间空地做绿化带+南北步道(数据驱动,随 campus.json)
+	var north_row: Array = []
+	for b in buildings():
+		if _f(b["z"]) < -120.0:
+			north_row.append(b)
+	north_row.sort_custom(func(a: Dictionary, b2: Dictionary) -> bool: return _f(a["x"]) < _f(b2["x"]))
+	for i in range(north_row.size() - 1):
+		var left_edge := _f(north_row[i]["x"]) + _f(north_row[i]["w"]) * 0.5
+		var right_edge := _f(north_row[i + 1]["x"]) - _f(north_row[i + 1]["w"]) * 0.5
+		var gap_w := right_edge - left_edge
+		if gap_w < 4.0:
+			continue
+		var gap_cx := (left_edge + right_edge) * 0.5
+		slab(gap_cx, -136, gap_w - 1.0, 34, 0.17, col("grass"), false, 0.1)
+		slab(gap_cx, -128, 3.0, 42, 0.2, Color.html("#c9c2ae"), false, 0.08) # 步道通向北干道
+		for j in range(3):
+			WB.sphere(Vector3(gap_cx + (3.2 if j % 2 == 0 else -3.2), 0.55, -146.0 + j * 9.0),
+				Vector3(1.7, 1.15, 1.7), Color.html("#2e6b34") if j % 2 == 0 else Color.html("#3d8446"))
 	# 校门前斑马线
 	for i in range(7):
 		WB.box(Vector3(-62 + i * 4.0, 0.20, 146), Vector3(2.2, 0.04, 7.0), col("white"))
@@ -257,8 +276,8 @@ static func _capsule_slab(cx: float, cz: float, w: float, d: float, top: float, 
 	# 胶囊形场地：中间矩形 + 两端半圆（圆柱）
 	var straight := d - w
 	slab(cx, cz, w, straight, top, color, false, 0.16)
-	WB.cyl(Vector3(cx, top - 0.08, cz - straight * 0.5), Vector3(w, 0.16, w), color)
-	WB.cyl(Vector3(cx, top - 0.08, cz + straight * 0.5), Vector3(w, 0.16, w), color)
+	WB.cyl(Vector3(cx, top - 0.08, cz - straight * 0.5), Vector3(w, 0.16, w), color, false, 0.0, "flatcyl")
+	WB.cyl(Vector3(cx, top - 0.08, cz + straight * 0.5), Vector3(w, 0.16, w), color, false, 0.0, "flatcyl")
 
 static func _track(a: Dictionary) -> void:
 	var x := _f(a["x"])
@@ -302,15 +321,16 @@ static func _track(a: Dictionary) -> void:
 	# 跳远沙坑（东直道内侧）+ 助跑道
 	slab(x + 38.0, z + 30.0, 3.0, 9.0, 0.3, Color.html("#d9c49a"), false, 0.08)
 	slab(x + 38.0, z + 14.0, 1.3, 22.0, 0.27, col("track"), false, 0.06)
-	# 四角高杆灯 + 看台前旗杆（运动会帧可见）
+	# 四角高杆灯 + 看台前旗杆（v0.1.2 看台在东侧，旗杆随之东移）
 	for sx in [-1.0, 1.0]:
 		for sz in [-1.0, 1.0]:
 			var lx: float = x + sx * (w * 0.5 + 4.0)
 			var lz: float = z + sz * (d * 0.5 - 6.0)
 			WB.cyl(Vector3(lx, 7.0, lz), Vector3(0.32, 14.0, 0.32), col("frame"), true)
 			WB.box(Vector3(lx - sx * 0.8, 14.2, lz), Vector3(1.9, 0.7, 0.35), Color.html("#e8e4d8"), false, 0, "glow")
-	WB.cyl(Vector3(x - w * 0.5 - 2.5, 6.0, z), Vector3(0.16, 12.0, 0.16), Color.html("#c9ced4"))
-	WB.box(Vector3(x - w * 0.5 - 1.7, 11.2, z), Vector3(1.7, 1.1, 0.07), col("red"))
+	# v0.1.2 看台移至东侧:主席台前旗杆同步移至东侧看台前(x=168.8,红毯入口西侧)
+	WB.cyl(Vector3(168.8, 6.0, z), Vector3(0.16, 12.0, 0.16), Color.html("#c9ced4"))
+	WB.box(Vector3(168.0, 11.2, z), Vector3(1.7, 1.1, 0.07), col("red"))
 	# 球门
 	for s in [-1.0, 1.0]:
 		var gz: float = z + s * 52.5
@@ -322,46 +342,49 @@ static func _track(a: Dictionary) -> void:
 static func _basketball(a: Dictionary) -> void:
 	var x := _f(a["x"])
 	var z := _f(a["z"])
-	var w := _f(a["w"])
-	var d := _f(a["d"])
+	var w := _f(a["w"]) # 109
+	var d := _f(a["d"]) # 63
 	slab(x, z, w, d, 0.18, Color.html("#8f8b7e"))
-	# 3x3 块球场（航拍：绿色地面 + 红色三秒区/中圈 + 白标线，地面磨损褪色）
-	for ix in range(3):
-		for iz in range(3):
-			var cx := x - w * 0.5 + 14.0 + ix * ((w - 28.0) * 0.5)
-			var cz := z - d * 0.5 + 7.5 + iz * ((d - 15.0) * 0.5)
-			slab(cx, cz, 28, 15, 0.24, Color.html("#4a7d5c"), false, 0.1)
+	# v0.1.2 用户实景修正:球场改竖向——长边南北向(15 宽 x 28 长),篮架在南北两端。
+	# 6 列 x 2 行共 12 块:列距 18m(场间 3m)、行距 32m(场间 4m),
+	# 总占地 x 84.5..189.5 / z -99..-39,不超出原范围(82.5..191.5 / -100.5..-37.5)。
+	# 地图 map_panel 篮球场格子绘制需同步为 6x2 竖格(中心公式见下,本文件外)。
+	for ix in range(6):
+		for iz in range(2):
+			var cx := x - 45.0 + ix * 18.0
+			var cz := z - 16.0 + iz * 32.0
+			slab(cx, cz, 15, 28, 0.24, Color.html("#4a7d5c"), false, 0.1)
 			# 磨损褪色斑块（确定性）
-			WB.box(Vector3(cx - 6.0 + float((ix * 3 + iz) % 5) * 3.0, 0.26, cz + 3.0 - float((ix + iz) % 3) * 3.0),
-				Vector3(5.0, 0.03, 3.2), Color.html("#6d9a78"))
-			# 边线 + 中线
-			for sz in [-1.0, 1.0]:
-				WB.box(Vector3(cx, 0.28, cz + sz * 7.3), Vector3(27.6, 0.04, 0.22), col("white"))
+			WB.box(Vector3(cx + 3.0 - float((ix + iz) % 3) * 3.0, 0.26, cz - 6.0 + float((ix * 2 + iz) % 5) * 3.0),
+				Vector3(3.2, 0.03, 5.0), Color.html("#6d9a78"))
+			# 边线 + 中线（横贯东西向）
 			for sx in [-1.0, 1.0]:
-				WB.box(Vector3(cx + sx * 13.8, 0.28, cz), Vector3(0.22, 0.04, 14.6), col("white"))
-			WB.box(Vector3(cx, 0.28, cz), Vector3(0.22, 0.04, 14.6), col("white"))
+				WB.box(Vector3(cx + sx * 7.3, 0.28, cz), Vector3(0.22, 0.04, 27.6), col("white"))
+			for sz in [-1.0, 1.0]:
+				WB.box(Vector3(cx, 0.28, cz + sz * 13.8), Vector3(14.6, 0.04, 0.22), col("white"))
+			WB.box(Vector3(cx, 0.28, cz), Vector3(14.6, 0.04, 0.22), col("white"))
 			# 中圈（红盘 + 白圈描边段）
-			WB.cyl(Vector3(cx, 0.27, cz), Vector3(3.6, 0.05, 3.6), Color.html("#a34a3e"))
+			WB.cyl(Vector3(cx, 0.27, cz), Vector3(3.6, 0.05, 3.6), Color.html("#a34a3e"), false, 0.0, "flatcyl")
 			for i in range(14):
 				var ang := TAU * i / 14.0
 				WB.box(Vector3(cx + cos(ang) * 1.8, 0.29, cz + sin(ang) * 1.8), Vector3(0.85, 0.04, 0.2), col("white"), false, -ang)
-			for sd in [-1.0, 1.0]:
-				# 红色三秒区 + 罚球圈
-				WB.box(Vector3(cx + sd * 11.0, 0.27, cz), Vector3(5.8, 0.05, 4.9), Color.html("#a34a3e"))
-				WB.cyl(Vector3(cx + sd * 8.1, 0.28, cz), Vector3(3.6, 0.05, 3.6), Color.html("#a34a3e"))
-				# 三分弧（折线段近似）
+			for sd in [-1.0, 1.0]: # sd=-1 北端篮架, +1 南端篮架
+				# 红色三秒区 + 罚球圈（竖向:宽 4.9 东西向,深 5.8 南北向）
+				WB.box(Vector3(cx, 0.27, cz + sd * 11.0), Vector3(4.9, 0.05, 5.8), Color.html("#a34a3e"))
+				WB.cyl(Vector3(cx, 0.28, cz + sd * 8.1), Vector3(3.6, 0.05, 3.6), Color.html("#a34a3e"), false, 0.0, "flatcyl")
+				# 三分弧（折线段近似,弧口朝向中线）
 				for i in range(9):
 					var t := -1.15 + i * 0.29
-					WB.box(Vector3(cx + sd * (12.4 - cos(t) * 6.4), 0.29, cz + sin(t) * 6.4),
-						Vector3(1.9, 0.04, 0.2), col("white"), false, sd * t)
-				# 绿色篮球架：立柱+斜撑+篮板（红方框）+篮筐
-				var hx: float = cx + sd * 13.1
-				WB.cyl(Vector3(hx, 1.95, cz), Vector3(0.26, 3.9, 0.26), Color.html("#2e6b4f"), true)
-				WB.box_rot(Vector3(hx - sd * 0.55, 3.55, cz), Vector3(1.5, 0.16, 0.16), Color.html("#2e6b4f"), Vector3(0, 0, sd * 0.5))
-				WB.box(Vector3(hx - sd * 1.05, 3.45, cz), Vector3(0.1, 1.05, 1.8), col("white"))
-				WB.box(Vector3(hx - sd * 1.12, 3.3, cz), Vector3(0.06, 0.55, 0.75), Color.html("#c0392b"))
-				WB.box(Vector3(hx - sd * 1.14, 3.3, cz), Vector3(0.06, 0.4, 0.58), col("white"))
-				WB.cyl(Vector3(hx - sd * 1.45, 3.05, cz), Vector3(0.46, 0.07, 0.46), Color.html("#d96c2c"))
+					WB.box(Vector3(cx + sin(t) * 6.4, 0.29, cz + sd * (12.4 - cos(t) * 6.4)),
+						Vector3(1.9, 0.04, 0.2), col("white"), false, -sd * t)
+				# 绿色篮球架:立柱+斜撑+篮板（红方框）+篮筐,朝向场内
+				var hz: float = cz + sd * 13.1
+				WB.cyl(Vector3(cx, 1.95, hz), Vector3(0.26, 3.9, 0.26), Color.html("#2e6b4f"), true)
+				WB.box_rot(Vector3(cx, 3.55, hz - sd * 0.55), Vector3(0.16, 0.16, 1.5), Color.html("#2e6b4f"), Vector3(sd * 0.5, 0, 0))
+				WB.box(Vector3(cx, 3.45, hz - sd * 1.05), Vector3(1.8, 1.05, 0.1), col("white"))
+				WB.box(Vector3(cx, 3.3, hz - sd * 1.12), Vector3(0.75, 0.55, 0.06), Color.html("#c0392b"))
+				WB.box(Vector3(cx, 3.3, hz - sd * 1.14), Vector3(0.58, 0.4, 0.06), col("white"))
+				WB.cyl(Vector3(cx, 3.05, hz - sd * 1.45), Vector3(0.46, 0.07, 0.46), Color.html("#d96c2c"))
 	WB.label(str(a["name"]), Vector3(x, 7, z), 2.2)
 
 static func _building(b: Dictionary) -> void:
@@ -432,7 +455,8 @@ static func _building(b: Dictionary) -> void:
 					WB.box(Vector3(cx + (cursor + w * 0.5) * 0.5, y0 + fh * 0.5, wz),
 						Vector3(w * 0.5 - cursor, fh, 0.3), wall, true)
 			else:
-				WB.box(Vector3(cx, y0 + fh * 0.5, wz), Vector3(w, fh, 0.3), wall, true)
+				# v0.1.2 性能:整墙视觉逐层保留,碰撞在楼层循环后按立面合并为整高盒(并集不变)
+				WB.box(Vector3(cx, y0 + fh * 0.5, wz), Vector3(w, fh, 0.3), wall)
 			# 洞口窗阵列（门洞上方首层中央跳过）
 			for i in nbay:
 				var wx := cx - w * 0.5 + bay_w * (i + 0.5)
@@ -446,8 +470,9 @@ static func _building(b: Dictionary) -> void:
 				WB.box(Vector3(wx, win_cy - win_h * 0.5 - 0.07, wz + side * 0.2), Vector3(win_w + 0.25, 0.13, 0.34), col("sidewalk"))
 				# 宿舍南阳台：挑板 + 栏板（上层，航拍小而密的阳台节奏）
 				if type == "dorm" and is_front and f > 0:
-					WB.box(Vector3(wx, y0 + 0.06, wz + side * 0.85), Vector3(2.7, 0.14, 1.5), col("sidewalk"), true)
-					WB.box(Vector3(wx, y0 + 0.62, wz + side * 1.55), Vector3(2.7, 1.0, 0.12), Color.html("#c4c8c2"), true)
+					# v0.1.2 性能:阳台视觉逐间保留,碰撞按层合并长盒(见楼层循环后),形状约 -630
+					WB.box(Vector3(wx, y0 + 0.06, wz + side * 0.85), Vector3(2.7, 0.14, 1.5), col("sidewalk"))
+					WB.box(Vector3(wx, y0 + 0.62, wz + side * 1.55), Vector3(2.7, 1.0, 0.12), Color.html("#c4c8c2"))
 					WB.box(Vector3(wx, y0 + 1.16, wz + side * 1.55), Vector3(2.7, 0.09, 0.16), col("frame"))
 			# 深蓝腰线（层间檐口条，航拍蓝边）+ 首层勒脚
 			WB.box(Vector3(cx, y0 + fh - 0.2, wz + side * 0.1), Vector3(w + 0.35, 0.4, 0.46), col("roof"))
@@ -472,12 +497,26 @@ static func _building(b: Dictionary) -> void:
 		# 山墙（东西端）：小窗阵列，艺体/党校为竖条窗
 		for side in [-1.0, 1.0]:
 			var wx2: float = cx + side * (w * 0.5 - 0.15)
-			WB.box(Vector3(wx2, y0 + fh * 0.5, cz), Vector3(0.3, fh, d), wall, true)
+			WB.box(Vector3(wx2, y0 + fh * 0.5, cz), Vector3(0.3, fh, d), wall) # 碰撞合并见下
 			var nend := maxi(2, int(d / 5.0))
 			for i in nend:
 				var wz2 := cz - d * 0.5 + (d / float(nend)) * (i + 0.5)
 				WB.box(Vector3(wx2 + side * 0.17, win_cy, wz2), Vector3(0.1, win_h, win_w * 0.8), col("glass_dark"), false, 0, "glass")
 			WB.box(Vector3(wx2 + side * 0.1, y0 + fh - 0.2, cz), Vector3(0.46, 0.4, d + 0.35), col("roof"))
+	# v0.1.2 合并碰撞:背面整高 + 正面二层以上整高(首层门洞段保留逐段碰撞) + 两侧山墙整高。
+	# 与原逐层墙盒的并集完全一致,不改变可达/阻挡范围。
+	WB.collide_box(Vector3(cx, 0.35 + height * 0.5, cz - s * (d * 0.5 - 0.15)), Vector3(w, height, 0.3))
+	if floors > 1:
+		WB.collide_box(Vector3(cx, 0.35 + fh + (height - fh) * 0.5, cz + s * (d * 0.5 - 0.15)),
+			Vector3(w, height - fh, 0.3))
+	for side2 in [-1.0, 1.0]:
+		WB.collide_box(Vector3(cx + side2 * (w * 0.5 - 0.15), 0.35 + height * 0.5, cz), Vector3(0.3, height, d))
+	# 宿舍阳台合并碰撞:每层一条通长挑板 + 一条通长栏板(间隙连通,可沿阳台走通)
+	if type == "dorm":
+		for f2 in range(1, floors):
+			var by0 := 0.35 + f2 * fh
+			WB.collide_box(Vector3(cx, by0 + 0.06, cz + s * (d * 0.5 + 0.7)), Vector3(w, 0.14, 1.5))
+			WB.collide_box(Vector3(cx, by0 + 0.62, cz + s * (d * 0.5 + 1.4)), Vector3(w, 1.0, 0.12))
 	# 室内（M3）：楼板带楼梯洞口/楼梯/隔墙/家具由 Interior 生成，不再整层封板；
 	# 室内批次不投影（WB.no_shadow），避免大量室内实例进阴影图
 	WB.no_shadow = true
@@ -554,7 +593,7 @@ static func _building(b: Dictionary) -> void:
 			for f in range(1, floors):
 				if (i * 7 + f * 3) % 3 == 0:
 					WB.box(Vector3(cx - w * 0.5 + 5.0 + i * 9.0, 0.35 + f * fh + 0.55, cz + s * (d * 0.5 + 0.35)),
-						Vector3(0.95, 0.7, 0.55), Color.html("#c8cbc9"), true)
+						Vector3(0.95, 0.7, 0.55), Color.html("#c8cbc9")) # v0.1.2 空调外机纯视觉不带碰撞
 	# 入口门厅（M4 推广）：台阶 + 雨棚 + 门廊立柱/招牌带 + 玻璃门 + 入口步道绿篱
 	var fz := cz + s * (d * 0.5)
 	var entry_w := 14.0 if type in ["canteen", "hall"] else 10.0
@@ -609,10 +648,10 @@ static func _perimeter() -> void:
 	WB.box(Vector3(-hx + left_w * 0.5, 1.1, hz), Vector3(left_w, 2.2, 0.5), wall_c, true)
 	WB.box(Vector3(hx - right_w * 0.5, 1.1, hz), Vector3(right_w, 2.2, 0.5), wall_c, true)
 	for i in range(0, int(sz.x) + 1, 15):
-		WB.box(Vector3(-hx + i, 1.35, -hz), Vector3(0.8, 2.7, 0.8), wall_c, true)
+		WB.box(Vector3(-hx + i, 1.35, -hz), Vector3(0.8, 2.7, 0.8), wall_c) # v0.1.2 墙柱纯装饰,围墙本体带碰撞
 		# CR-24：南围墙柱避开校门门洞（柱心距门洞边缘 <1m 不生成）
 		if absf(-hx + i - gx) > gw * 0.5 + 1.0:
-			WB.box(Vector3(-hx + i, 1.35, hz), Vector3(0.8, 2.7, 0.8), wall_c, true)
+			WB.box(Vector3(-hx + i, 1.35, hz), Vector3(0.8, 2.7, 0.8), wall_c)
 
 static func _gate_base() -> void:
 	# M2 先放校门基座与名称牌，门楼塔/石碑细节 M4 做

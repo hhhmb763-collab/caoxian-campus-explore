@@ -2,10 +2,17 @@ class_name SettingsPanel
 extends CanvasLayer
 ## 设置面板：右上角「设置」按钮开关，半透明遮罩 + 居中滚动面板。
 ## 内容：帧率五档、画质五档 + 逐项参数（改任一项发 custom_param_changed，
-## 协调者切自定义后回 bind 刷新档位显示）、天气五档、FPS 性能悬浮窗开关、
+## 协调者切自定义后回 bind 刷新档位显示）、天气五档、路灯三档、人物模型回滚开关、
+## 音量（总/音效/环境音滑杆+静音，持久化并双写 ProjectSettings audio/* 与 user://audio.cfg）、
+## FPS 性能悬浮窗开关、关于与更新（检测更新 + 更新日志）、
 ## 日志与反馈（错误上报开关 + 手动上传，M4 子 Agent E）。
 ## 本面板只发信号，不直接改 GameSettings；协调者统一应用 + 持久化后回 bind()。
-## 例外：日志区直接调 Autoload LogCenter（自带持久化），同时发信号供协调者监听。
+## 例外一：日志区直接调 Autoload LogCenter（自带持久化），同时发信号供协调者监听。
+## 例外二（v0.1.2）：路灯/人物模型经 bind 保存的 settings 引用直接调其 setter
+## （持久化 + 写 ProjectSettings），不依赖协调方接线即可生效；同时发信号供世界侧
+## 即时响应（路灯）/记录（人物模型重启生效）。更新日志读 data/changelog.json，
+## 检测更新动态解析 scripts/systems/update_checker.gd 的 check_update(manual)，
+## 两者缺失时均显示占位/提示不崩。
 ## 集成方式：var panel := SettingsPanel.new(); add_child(panel); panel.bind(settings)
 ## 并连接下方信号。
 
@@ -16,6 +23,10 @@ signal perf_overlay_toggled(on: bool)
 signal weather_changed(name: String) # sunny/cloudy/rain/snow/storm
 signal log_reporting_toggled(on: bool) # 错误日志自动上报开关（默认开）
 signal log_upload_requested # 玩家点「上传日志/反馈问题」
+signal streetlight_mode_changed(mode: String) # auto/on/off，面板已持久化，世界侧重读 ProjectSettings 即时生效
+signal character_model_changed(model: String) # realistic/q，面板已持久化，重启游戏生效
+signal audio_param_changed(key: String, value: Variant) # master/sfx/ambient(float 0~1)/muted(bool)，面板已持久化+双写，audio_manager 重读即可
+signal update_check_requested # 玩家点「检测更新」（面板已动态调用 update_checker.check_update(true)）
 signal opened ## CR-05 模态互斥:集成方收到后关地图
 
 const WEATHER_KEYS: Array[String] = ["sunny", "cloudy", "rain", "snow", "storm"]
@@ -23,6 +34,12 @@ const WEATHER_NAMES: Array[String] = ["大晴天", "多云", "雨天", "下雪",
 const SHADOW_NAMES: Array[String] = ["关", "低", "高"]
 const AA_NAMES: Array[String] = ["关", "MSAA 2x", "MSAA 4x"] # FXAA 在 Compatibility 下不支持，已移除
 const TEXTURE_NAMES: Array[String] = ["低", "中", "高"]
+const STREETLIGHT_KEYS: Array[String] = ["auto", "on", "off"]
+const STREETLIGHT_NAMES: Array[String] = ["自动", "开", "关"]
+const CHARACTER_KEYS: Array[String] = ["realistic", "q"]
+const CHARACTER_NAMES: Array[String] = ["真实人物", "Q版人物"]
+const CHANGELOG_PATH := "res://data/changelog.json"
+const UPDATE_CHECKER_PATH := "res://scripts/systems/update_checker.gd"
 
 var _root: Control # 遮罩 + 面板，关闭时整体隐藏
 var _refreshing := false # bind 刷新期间屏蔽信号回环（双保险，控件本身也用 no_signal 设置）
@@ -53,21 +70,44 @@ var _tree_value: Label
 var _texture_buttons: Array[Button] = []
 var _texture_value: Label
 
+var _settings_ref: GameSettings # bind 保存的引用，路灯/人物模型直调 setter 用
+var _streetlight_buttons: Array[Button] = []
+var _character_buttons: Array[Button] = []
+var _character_status: Label
+var _master_slider: HSlider
+var _master_value: Label
+var _sfx_slider: HSlider
+var _sfx_value: Label
+var _ambient_slider: HSlider
+var _ambient_value: Label
+var _mute_check: CheckButton
+var _version_label: Label
+var _update_check_btn: Button
+var _update_status: Label
+var _changelog_btn: Button
+var _changelog_box: VBoxContainer
+var _update_checker: Object # 动态解析/实例化的 update_checker 缓存（可为 Node 或 RefCounted）
+
 func _init() -> void:
 	layer = 20
 	_build_panel()
 	_build_toggle_button() # 最后添加，保证在遮罩之上，面板打开时也能点它关闭
 	# 未 bind 前先按 GameSettings 默认值显示，避免面板初值为空
-	_refresh(60, 3, "sunny", false, 0.8, 1, 25, 1, 420.0, 0.8, 1)
+	_refresh(60, 3, "sunny", false, 0.8, 1, 25, 1, 420.0, 0.8, 1, "auto", "realistic",
+		1.0, 1.0, 1.0, false)
 
 ## 用 settings 当前值刷新全部控件，不触发任何信号。
 func bind(settings: GameSettings) -> void:
 	if settings == null:
 		return
+	_settings_ref = settings
 	_refresh(settings.fps, settings.quality_mode, settings.weather,
 		settings.perf_overlay, settings.render_scale, settings.shadow_level,
 		settings.npc_cap, settings.aa_mode, settings.view_distance,
-		settings.tree_density_val, settings.texture_quality)
+		settings.tree_density_val, settings.texture_quality,
+		settings.streetlight_mode, settings.character_model,
+		settings.master_volume, settings.sfx_volume, settings.ambient_volume,
+		settings.muted)
 
 func _ready() -> void:
 	var lc := _log_center()
@@ -81,6 +121,9 @@ func toggle_panel() -> void:
 		opened.emit() # CR-05 通知集成方关地图
 		_hint_label.text = GameSettings.refresh_rate_hint(_cur_fps)
 		_refresh_log_section()
+		_version_label.text = "当前版本 v%s" % _current_version()
+		if _changelog_box.visible:
+			_rebuild_changelog() # 已展开时重读，拿到最新随包日志
 
 ## CR-05/06 外部关闭(模态互斥/安卓返回键)
 func close_panel() -> void:
@@ -98,7 +141,10 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 		render_scale: float, shadow_level: int, npc_cap: int, aa_mode: int,
-		view_distance: float, tree_density: float, texture_quality: int) -> void:
+		view_distance: float, tree_density: float, texture_quality: int,
+		streetlight_mode: String = "auto", character_model: String = "realistic",
+		master_volume: float = 1.0, sfx_volume: float = 1.0,
+		ambient_volume: float = 1.0, muted: bool = false) -> void:
 	_refreshing = true
 	_cur_fps = fps
 	_hint_label.text = GameSettings.refresh_rate_hint(fps)
@@ -122,6 +168,17 @@ func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 	_tree_value.text = "%d%%" % int(round(_tree_slider.value))
 	_select(_texture_buttons, clampi(texture_quality, 0, 2))
 	_texture_value.text = TEXTURE_NAMES[clampi(texture_quality, 0, 2)]
+	var streetlight_index: int = STREETLIGHT_KEYS.find(streetlight_mode)
+	_select(_streetlight_buttons, streetlight_index if streetlight_index >= 0 else 0)
+	var character_index: int = CHARACTER_KEYS.find(character_model)
+	_select(_character_buttons, character_index if character_index >= 0 else 0)
+	_master_slider.set_value_no_signal(clampf(master_volume, 0.0, 1.0) * 100.0)
+	_master_value.text = "%d%%" % int(round(_master_slider.value))
+	_sfx_slider.set_value_no_signal(clampf(sfx_volume, 0.0, 1.0) * 100.0)
+	_sfx_value.text = "%d%%" % int(round(_sfx_slider.value))
+	_ambient_slider.set_value_no_signal(clampf(ambient_volume, 0.0, 1.0) * 100.0)
+	_ambient_value.text = "%d%%" % int(round(_ambient_slider.value))
+	_mute_check.set_pressed_no_signal(muted)
 	_refreshing = false
 
 func _select(buttons: Array[Button], index: int) -> void:
@@ -183,6 +240,253 @@ func _on_texture_toggled(on: bool, level: int) -> void:
 		_texture_value.text = TEXTURE_NAMES[level]
 		if not _refreshing:
 			custom_param_changed.emit("texture_quality", level)
+
+# ---------- 路灯 / 人物模型（直调 settings setter 持久化，同时发信号） ----------
+
+func _on_streetlight_toggled(on: bool, mode: String) -> void:
+	if not on or _refreshing:
+		return
+	if _settings_ref != null and _settings_ref.has_method("set_streetlight_mode"):
+		_settings_ref.call("set_streetlight_mode", mode) # 持久化 + ProjectSettings
+	else:
+		ProjectSettings.set_setting("streetlight_mode", mode) # 未 bind 兜底，本次运行先行
+	streetlight_mode_changed.emit(mode)
+
+func _on_character_toggled(on: bool, model: String) -> void:
+	if not on or _refreshing:
+		return
+	if _settings_ref != null and _settings_ref.has_method("set_character_model"):
+		_settings_ref.call("set_character_model", model) # 持久化 + ProjectSettings
+	else:
+		ProjectSettings.set_setting("characters/model", model)
+	var idx: int = CHARACTER_KEYS.find(model)
+	_character_status.text = "已选择「%s」，重启游戏后生效。" % \
+		(CHARACTER_NAMES[idx] if idx >= 0 else model)
+	character_model_changed.emit(model)
+
+# ---------- 音量（直调 settings.set_audio_param 持久化+双写，同时发信号） ----------
+
+func _apply_audio_param(key: String, value: Variant) -> void:
+	if _settings_ref != null and _settings_ref.has_method("set_audio_param"):
+		_settings_ref.call("set_audio_param", key, value)
+	else:
+		# 未 bind 兜底：本次运行先写 ProjectSettings + audio.cfg 供 audio_manager 读
+		ProjectSettings.set_setting("audio/" + key, value)
+		var acfg := ConfigFile.new()
+		acfg.load("user://audio.cfg") # 保留其他键，文件不存在时 load 失败也无妨
+		acfg.set_value("audio", key, value)
+		acfg.save("user://audio.cfg")
+	audio_param_changed.emit(key, value)
+
+func _on_master_changed(value: float) -> void:
+	_master_value.text = "%d%%" % int(round(value))
+	if not _refreshing:
+		_apply_audio_param("master", value / 100.0)
+
+func _on_sfx_changed(value: float) -> void:
+	_sfx_value.text = "%d%%" % int(round(value))
+	if not _refreshing:
+		_apply_audio_param("sfx", value / 100.0)
+
+func _on_ambient_changed(value: float) -> void:
+	_ambient_value.text = "%d%%" % int(round(value))
+	if not _refreshing:
+		_apply_audio_param("ambient", value / 100.0)
+
+func _on_mute_toggled(on: bool) -> void:
+	if not _refreshing:
+		_apply_audio_param("muted", on)
+
+# ---------- 关于与更新：检测更新 + 更新日志 ----------
+
+static func _current_version() -> String:
+	return str(ProjectSettings.get_setting("application/config/version", "")).strip_edges()
+
+## 点「检测更新」：动态解析 update_checker 并调 check_update(true)（manual=true）。
+## 无更新/有新版的提示与下载安装由 checker 负责（含已是最新+当前版本内容入口）；
+## checker 尚未随包提供时只提示稍后，不崩。
+func _on_update_check_pressed() -> void:
+	update_check_requested.emit()
+	var checker := _resolve_update_checker()
+	if checker == null or not checker.has_method("check_update"):
+		_update_status.text = "更新检测暂未就绪，请稍后再试"
+		return
+	_update_status.text = "正在检测更新…"
+	_update_check_btn.disabled = true # 防连点重复弹窗，3 秒后恢复（结果由 checker 呈现）
+	checker.call("check_update", true)
+	if is_inside_tree():
+		get_tree().create_timer(3.0).timeout.connect(func() -> void:
+			if is_instance_valid(_update_check_btn):
+				_update_check_btn.disabled = false)
+	else:
+		_update_check_btn.disabled = false
+
+## 解析顺序：缓存 → /root/UpdateChecker（Autoload）→ 主场景下已挂的同名/同脚本节点
+## → 动态加载脚本实例化（Node 挂到本面板下进树，RefCounted 直接持有）。
+func _resolve_update_checker() -> Object:
+	if _update_checker != null and is_instance_valid(_update_checker) \
+			and _update_checker.has_method("check_update"):
+		return _update_checker
+	if is_inside_tree():
+		var grouped := get_tree().get_first_node_in_group("update_checker")
+		if grouped != null and grouped.has_method("check_update"):
+			_update_checker = grouped
+			return grouped
+		var named := get_node_or_null("/root/UpdateChecker")
+		if named != null and named.has_method("check_update"):
+			_update_checker = named
+			return named
+		for n: Node in get_tree().root.get_children():
+			if _is_update_checker(n):
+				_update_checker = n
+				return n
+			for m: Node in n.get_children():
+				if _is_update_checker(m):
+					_update_checker = m
+					return m
+	# FileAccess 守卫防 ResourceLoader 缓存把已移除的脚本又实例化出来
+	if FileAccess.file_exists(UPDATE_CHECKER_PATH) and ResourceLoader.exists(UPDATE_CHECKER_PATH):
+		var script: Variant = load(UPDATE_CHECKER_PATH)
+		if script is Script and (script as Script).can_instantiate():
+			var inst: Variant = (script as Script).new()
+			if inst is Object and (inst as Object).has_method("check_update"):
+				if inst is Node and is_inside_tree():
+					(inst as Node).name = "UpdateChecker"
+					add_child(inst as Node) # 进树后 checker 才能发 HTTP/弹窗
+				_update_checker = inst as Object
+				return _update_checker
+	return null
+
+func _is_update_checker(n: Node) -> bool:
+	if not n.has_method("check_update"):
+		return false
+	if n.name == "UpdateChecker":
+		return true
+	var s: Variant = n.get_script()
+	return s is Script and (s as Script).resource_path == UPDATE_CHECKER_PATH
+
+func _on_changelog_toggled() -> void:
+	_changelog_box.visible = not _changelog_box.visible
+	_changelog_btn.text = "更新日志 ▾" if _changelog_box.visible else "更新日志 ▸"
+	if _changelog_box.visible:
+		_rebuild_changelog()
+
+## 列表显示各版本（版本号+日期，当前版本标记并默认展开），点条目展开/收起内容。
+func _rebuild_changelog() -> void:
+	while _changelog_box.get_child_count() > 0:
+		var child := _changelog_box.get_child(0)
+		_changelog_box.remove_child(child)
+		child.queue_free()
+	var entries := _load_changelog()
+	if entries.is_empty():
+		var empty := _make_label("暂无更新日志", 18, Color(1, 1, 1, 0.7))
+		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_changelog_box.add_child(empty)
+		return
+	var current := _normalize_version(_current_version())
+	for item: Variant in entries:
+		var entry := item as Dictionary
+		var version := str(entry.get("version", ""))
+		var date := str(entry.get("date", ""))
+		var notes_text := str(entry.get("notes", ""))
+		var is_current := not current.is_empty() \
+			and _normalize_version(version) == current
+		var bare := version.trim_prefix("v").trim_prefix("V")
+		# 数字开头才加 v 前缀，「未发布（…）」类条目原样显示
+		var base := ("v" + bare) if bare.length() > 0 and bare[0].is_valid_int() else bare
+		if not date.is_empty():
+			base += " · %s" % date
+		if is_current:
+			base += "（当前版本）"
+		var header := Button.new()
+		header.focus_mode = Control.FOCUS_NONE
+		header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		header.custom_minimum_size = Vector2(0, 54)
+		header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_style_button(header, 21)
+		if is_current:
+			header.add_theme_color_override("font_color", Color(0.55, 0.85, 1.0))
+			header.add_theme_color_override("font_hover_color", Color(0.55, 0.85, 1.0))
+		_changelog_box.add_child(header)
+		var notes := _make_label(
+			notes_text if not notes_text.is_empty() else "（无详细说明）",
+			18, Color(1, 1, 1, 0.85))
+		notes.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		notes.visible = is_current # 当前版本默认展开，其余点击展开
+		_changelog_box.add_child(notes)
+		header.text = base + (" ▾" if notes.visible else " ▸")
+		header.pressed.connect(_on_changelog_entry_pressed.bind(header, notes, base))
+
+func _on_changelog_entry_pressed(header: Button, notes: Label, base: String) -> void:
+	notes.visible = not notes.visible
+	header.text = base + (" ▾" if notes.visible else " ▸")
+
+static func _normalize_version(v: String) -> String:
+	return v.strip_edges().trim_prefix("v").trim_prefix("V").strip_edges()
+
+## 读 data/changelog.json 并归一化为 [{version, date, notes:String}]。
+## 容错格式：顶层数组 [{version,date,notes}]；对象含 versions/changelog/releases/
+## items/entries/history 数组；对象以版本号为键映射 {date,notes} 或 notes。
+## notes 可为字符串或字符串数组；字段别名 ver/time/changes/content/description。
+## 文件不存在/为空/解析失败一律返回空数组，由界面显示占位。
+static func _load_changelog() -> Array:
+	if not FileAccess.file_exists(CHANGELOG_PATH):
+		return []
+	var text := FileAccess.get_file_as_string(CHANGELOG_PATH)
+	if text.strip_edges().is_empty():
+		return []
+	var json := JSON.new()
+	if json.parse(text) != OK: # 静默失败，不打引擎 ERROR 免触发日志上报
+		return []
+	var parsed: Variant = json.data
+	var raw: Array = []
+	if parsed is Array:
+		raw = parsed as Array
+	elif parsed is Dictionary:
+		var d := parsed as Dictionary
+		for key: String in ["versions", "changelog", "releases", "items", "entries", "history"]:
+			if d.get(key) is Array:
+				raw = d[key] as Array
+				break
+		if raw.is_empty():
+			for k: Variant in d.keys():
+				var v: Variant = d[k]
+				if v is Dictionary:
+					var e := (v as Dictionary).duplicate()
+					if not e.has("version"):
+						e["version"] = str(k)
+					raw.append(e)
+				elif v is String or v is Array:
+					raw.append({"version": str(k), "notes": v})
+	var out: Array = []
+	for item: Variant in raw:
+		if item is Dictionary:
+			var e := item as Dictionary
+			var version := str(e.get("version", e.get("ver", e.get("name", "")))).strip_edges()
+			if version.is_empty():
+				continue
+			var date := str(e.get("date", e.get("time", e.get("released_at", "")))).strip_edges()
+			var notes_v: Variant = e.get("notes",
+				e.get("changes", e.get("content", e.get("description", ""))))
+			out.append({"version": version, "date": date, "notes": _notes_to_text(notes_v)})
+		elif item is String and not (item as String).strip_edges().is_empty():
+			out.append({"version": str(item).strip_edges(), "date": "", "notes": ""})
+	return out
+
+static func _notes_to_text(v: Variant) -> String:
+	if v is Array:
+		var lines: Array[String] = []
+		for line: Variant in v as Array:
+			var s := str(line).strip_edges()
+			if not s.is_empty():
+				lines.append(s if s.begins_with("•") or s.begins_with("-") else "• " + s)
+		return "\n".join(lines)
+	if v is Dictionary:
+		var lines: Array[String] = []
+		for k: Variant in (v as Dictionary).keys():
+			lines.append("%s：%s" % [str(k), str((v as Dictionary)[k])])
+		return "\n".join(lines)
+	return str(v).strip_edges()
 
 # ---------- 日志与反馈（直调 Autoload LogCenter，缺失时整区禁用不报错） ----------
 
@@ -408,6 +712,61 @@ func _build_panel() -> void:
 		_weather_buttons.append(btn)
 	content.add_child(_make_separator())
 
+	# 3b. 路灯：自动（随昼夜，夜晚亮）/常开/常关
+	content.add_child(_make_section("路灯"))
+	var streetlight_row := _make_option_row(content)
+	for i: int in range(STREETLIGHT_KEYS.size()):
+		var mode: String = STREETLIGHT_KEYS[i]
+		var btn: Button = _add_option(streetlight_row, STREETLIGHT_NAMES[i])
+		btn.toggled.connect(_on_streetlight_toggled.bind(mode))
+		_streetlight_buttons.append(btn)
+	var streetlight_note := _make_label("自动：夜晚自动亮灯、白天熄灭；开/关为常开/常关，立即生效。", 16, Color(1, 1, 1, 0.7))
+	streetlight_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(streetlight_note)
+	content.add_child(_make_separator())
+
+	# 3c. 人物模型：真实人物/Q版回滚开关，重启生效
+	content.add_child(_make_section("人物模型"))
+	var character_row := _make_option_row(content)
+	for i: int in range(CHARACTER_KEYS.size()):
+		var model: String = CHARACTER_KEYS[i]
+		var btn: Button = _add_option(character_row, CHARACTER_NAMES[i])
+		btn.toggled.connect(_on_character_toggled.bind(model))
+		_character_buttons.append(btn)
+	_character_status = _make_label("切换后重启游戏生效。回滚：选「Q版人物」→重启游戏，即恢复旧版 Q 版人物（备份保留，无需重装）；想再用真实人物选回「真实人物」重启即可。", 16, Color(1, 1, 1, 0.7))
+	_character_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(_character_status)
+	content.add_child(_make_separator())
+
+	# 3d. 音量：总音量/音效/环境音滑杆 + 静音开关
+	content.add_child(_make_section("音量"))
+	var master_parts: Array = _add_slider_param(content, "总音量", 0.0, 100.0, 1.0)
+	_master_slider = master_parts[0] as HSlider
+	_master_value = master_parts[1] as Label
+	_master_slider.value_changed.connect(_on_master_changed)
+	var sfx_parts: Array = _add_slider_param(content, "音效", 0.0, 100.0, 1.0)
+	_sfx_slider = sfx_parts[0] as HSlider
+	_sfx_value = sfx_parts[1] as Label
+	_sfx_slider.value_changed.connect(_on_sfx_changed)
+	var ambient_parts: Array = _add_slider_param(content, "环境音", 0.0, 100.0, 1.0)
+	_ambient_slider = ambient_parts[0] as HSlider
+	_ambient_value = ambient_parts[1] as Label
+	_ambient_slider.value_changed.connect(_on_ambient_changed)
+	_mute_check = CheckButton.new()
+	_mute_check.text = "静音"
+	_mute_check.focus_mode = Control.FOCUS_NONE
+	_mute_check.custom_minimum_size = Vector2(0, 56)
+	_mute_check.add_theme_font_override("font", WB.system_font())
+	_mute_check.add_theme_font_size_override("font_size", 23)
+	_mute_check.add_theme_color_override("font_color", Color.WHITE)
+	_mute_check.add_theme_color_override("font_hover_color", Color.WHITE)
+	_mute_check.add_theme_color_override("font_pressed_color", Color.WHITE)
+	_mute_check.add_theme_color_override("font_hover_pressed_color", Color.WHITE)
+	_mute_check.add_theme_color_override("font_focus_color", Color.WHITE)
+	_mute_check.toggled.connect(_on_mute_toggled)
+	content.add_child(_mute_check)
+	content.add_child(_make_separator())
+
 	# 4. FPS 性能悬浮窗
 	content.add_child(_make_section("性能"))
 	_perf_check = CheckButton.new()
@@ -423,6 +782,33 @@ func _build_panel() -> void:
 	_perf_check.add_theme_color_override("font_focus_color", Color.WHITE)
 	_perf_check.toggled.connect(_on_perf_toggled)
 	content.add_child(_perf_check)
+	content.add_child(_make_separator())
+
+	# 4b. 关于与更新：当前版本 + 检测更新 + 更新日志（点击展开各版本内容）
+	content.add_child(_make_section("关于与更新"))
+	_version_label = _make_label("当前版本 v%s" % _current_version(), 20, Color(1, 1, 1, 0.85))
+	content.add_child(_version_label)
+	_update_check_btn = Button.new()
+	_update_check_btn.text = "检测更新"
+	_update_check_btn.focus_mode = Control.FOCUS_NONE
+	_update_check_btn.custom_minimum_size = Vector2(0, 58)
+	_style_button(_update_check_btn, 23)
+	_update_check_btn.pressed.connect(_on_update_check_pressed)
+	content.add_child(_update_check_btn)
+	_update_status = _make_label("", 16, Color(1, 1, 1, 0.7))
+	_update_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(_update_status)
+	_changelog_btn = Button.new()
+	_changelog_btn.text = "更新日志 ▸"
+	_changelog_btn.focus_mode = Control.FOCUS_NONE
+	_changelog_btn.custom_minimum_size = Vector2(0, 58)
+	_style_button(_changelog_btn, 23)
+	_changelog_btn.pressed.connect(_on_changelog_toggled)
+	content.add_child(_changelog_btn)
+	_changelog_box = VBoxContainer.new()
+	_changelog_box.add_theme_constant_override("separation", 8)
+	_changelog_box.visible = false
+	content.add_child(_changelog_box)
 	content.add_child(_make_separator())
 
 	# 5. 日志与反馈：自动上报开关（默认开，含启动日志）+ 手动上传

@@ -17,3 +17,5 @@
 
 未采用现成模型的：两轮小电车（无合适 CC0 模型，程序化建模，车轮可转）、建筑/校门/篮球架/跑道（须按真实校园尺寸程序化生成）。
 Quaternius 新包 QAL 许可禁止再分发资产本身，QAL 模型不入公开仓库。
+- Quaternius Universal Base Characters + Universal Animation Library 1：CC0 1.0（与 QAL 新包不同，许可文件 assets/models/LICENSE-quaternius.txt），减面/贴图重绘后入仓。
+- 音效 assets/audio/*.wav：程序化合成（generate_audio.py），自有许可，无第三方采样。
