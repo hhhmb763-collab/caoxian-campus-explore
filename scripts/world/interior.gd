@@ -17,7 +17,11 @@ extends RefCounted
 ##   楼板洞口只开在梯段中后部（前部上方保留楼板作上层进梯平台，
 ##   下层在该处净高 ≥2.3m）；洞口两侧分别是走廊隔墙与楼梯间围墙，无坠落口。
 ## - 楼梯踏步为视觉盒，碰撞是一块与梯段同坡的斜坡盒（坡度约 30°），保证可攀爬；
-##   墙/楼板/楼梯/舞台带碰撞，家具一律不带碰撞。
+##   墙/楼板/楼梯/舞台带碰撞。课桌椅/上下铺/食堂餐桌椅用 Kenney Furniture Kit
+##   CC0 单个 GLB（见 LICENSES.md），按建筑分批 MultiMesh 批处理（视锥剔除以栋为单位，
+##   不投影）并带盒碰撞；模型加载失败时自动回退原程序化家具（无碰撞）。
+##   MultiMesh 节点挂在 WB.begin() 的 parent 下（WB._parent，与 WB.label 同一挂载点），
+##   每栋 build_interior 结束时刷一批，不需要调用方改接口。
 ## - kind: teaching/training=教室/实训室，dorm=宿舍，canteen=食堂（开敞），
 ##   main=办公（中央走廊+办公室），hall=场馆（首层舞台+红座椅，上层会议长桌）。
 
@@ -49,6 +53,10 @@ static func build_interior(kind: String, cx: float, cz: float, w: float, d: floa
 		push_warning("Interior.build_interior: 参数异常 kind=%s w=%s d=%s floors=%s fh=%s" % [kind, w, d, floors, floor_height])
 		return
 	var L := _layout(kind, cx, cz, w, d, floors, floor_height, door_south)
+	# 现成家具按栋分批：记录当前建筑标识与包围盒（MultiMesh 视锥剔除用）
+	_cur_building = "%s_%d_%d" % [kind, int(round(cx)), int(round(cz))]
+	_cur_bounds = AABB(Vector3(cx - w * 0.5, 0.0, cz - d * 0.5),
+		Vector3(w, BASE_Y + float(floors) * floor_height, d))
 	_slabs(L)
 	_stairs(L)
 	match kind:
@@ -58,6 +66,7 @@ static func build_interior(kind: String, cx: float, cz: float, w: float, d: floa
 			_open_floors(L, false)
 		_:
 			_corridor_floors(L)
+	_flush_furniture()
 
 # ---------------------------------------------------------------- 布局参数
 
@@ -448,8 +457,9 @@ static func _blackboard(x0: float, zc: float, y: float) -> void:
 
 static func _furnish_classroom(x0: float, x1: float, zc: float, depth: float, y: float, seed: int) -> void:
 	_blackboard(x0, zc, y)
-	# 讲台桌（朝东）+ 东墙公告栏
-	_desk_set(x0 + 1.55, zc, y, Vector3(1, 0, 0), true, seed)
+	# 讲台桌（朝东）+ 东墙公告栏；优先 Kenney 模型，失败回退程序化
+	if not _model_desk_set(x0 + 1.55, zc, y, Vector3(1, 0, 0), true):
+		_desk_set(x0 + 1.55, zc, y, Vector3(1, 0, 0), true, seed)
 	_box(x1 - 0.10, y + 1.7, zc, 0.07, 1.25, 3.0, Color(0.72, 0.60, 0.42))
 	_box(x1 - 0.15, y + 1.7, zc, 0.04, 1.05, 2.8, Color(0.85, 0.88, 0.90))
 	# 学生课桌椅：4 列（x）x 4 排（z），面向西墙黑板
@@ -463,7 +473,15 @@ static func _furnish_classroom(x0: float, x1: float, zc: float, depth: float, y:
 		var dx: float = gx0 + (gx1 - gx0) * float(c) / float(maxi(cols - 1, 1))
 		for r in range(rows):
 			var dz: float = zc + (float(r) - float(rows - 1) * 0.5) * 2.3
-			_desk_set(dx, dz, y, Vector3(-1, 0, 0), false, seed + c * 10 + r, chair_c)
+			if _model_desk_set(dx, dz, y, Vector3(-1, 0, 0), false):
+				# 桌面书本（随机，贴模型桌面高 0.75）
+				if _hash01(seed + c * 10 + r) > 0.65:
+					var book_colors: Array[Color] = [Color(0.78, 0.30, 0.25), Color(0.25, 0.45, 0.75), Color(0.35, 0.62, 0.40), Color(0.90, 0.75, 0.30)]
+					_box(dx + (_hash01(seed + c * 10 + r + 7) - 0.5) * 0.3, y + 0.78,
+						dz + (_hash01(seed + c * 10 + r + 13) - 0.5) * 0.7,
+						0.22, 0.045, 0.30, book_colors[(seed + c * 10 + r) % book_colors.size()])
+			else:
+				_desk_set(dx, dz, y, Vector3(-1, 0, 0), false, seed + c * 10 + r, chair_c)
 
 static func _furnish_training(x0: float, x1: float, side: int, z_outer: float, zc: float, depth: float, y: float, seed: int) -> void:
 	_blackboard(x0, zc, y)
@@ -491,10 +509,12 @@ static func _furnish_dorm(x0: float, x1: float, side: int, z_part: float, z_oute
 		Color(0.25, 0.42, 0.68), Color(0.30, 0.55, 0.48),
 		Color(0.62, 0.36, 0.36), Color(0.42, 0.46, 0.62),
 	]
-	# 两张上下铺靠东西墙，床头朝外墙（窗侧）
+	# 两张上下铺靠东西墙，床头朝外墙（窗侧）；优先 Kenney bedBunk 模型，失败回退程序化
 	var bunk_z: float = z_outer - float(side) * 1.28
-	_bunk(x0 + 0.62, bunk_z, y, side, 1.0, bedding[seed % bedding.size()])
-	_bunk(x1 - 0.62, bunk_z, y, side, -1.0, bedding[(seed + 2) % bedding.size()])
+	if not _model_bunk(x0 + 0.62, bunk_z, y, side):
+		_bunk(x0 + 0.62, bunk_z, y, side, 1.0, bedding[seed % bedding.size()])
+	if not _model_bunk(x1 - 0.62, bunk_z, y, side):
+		_bunk(x1 - 0.62, bunk_z, y, side, -1.0, bedding[(seed + 2) % bedding.size()])
 	# 窗下长书桌 + 两把椅子（面向窗）
 	var desk_w: float = maxf(x1 - x0 - 2.3, 1.2)
 	_box((x0 + x1) * 0.5, y + 0.74, z_outer - float(side) * 0.48, desk_w, 0.06, 0.68, C_DESK_TOP)
@@ -623,6 +643,16 @@ static func _furnish_canteen(L: Dictionary, y: float, f: int) -> void:
 		col_i += 1
 
 static func _canteen_table(x: float, z: float, y: float, seed: int) -> void:
+	# 优先 Kenney table + 四把 chair（长边两侧各两把，面向餐桌），失败回退程序化连排座
+	if _place_model("table", Vector3(x, y, z), 0.0, 2.26,
+			Vector3(1.90, 0.75, 1.90), Vector3.ZERO):
+		for side_v in [-1.0, 1.0]:
+			var side: float = side_v
+			for off_v in [-0.45, 0.45]:
+				var off: float = off_v
+				_place_model("chair", Vector3(x + off, y, z + side * 0.78),
+					atan2(0.0, -side), 1.90, Vector3.ZERO, Vector3.ZERO)
+		return
 	var top_colors: Array[Color] = [Color(0.88, 0.86, 0.82), Color(0.80, 0.84, 0.86)]
 	_box(x, y + 0.74, z, 1.9, 0.07, 1.0, top_colors[seed % top_colors.size()])
 	_box(x, y + 0.36, z, 1.6, 0.70, 0.14, C_FRAME)
@@ -814,3 +844,232 @@ static func _wall_z(x: float, za: float, zb: float, y0: float, h: float, thick: 
 static func _hash01(n: int) -> float:
 	var v: float = sin(float(n) * 12.9898) * 43758.5453
 	return v - floor(v)
+
+# ---------------------------------------------------------------- 现成家具模型（Kenney Furniture Kit, CC0）
+## 单个 GLB 逐件适配（来源/许可见 LICENSES.md）。模型原点在角上：
+## x∈[0,w]、z∈[-d,0]、y∈[0,h]（Godot 实测 AABB），摆放时按中心对齐。
+## 尺寸校准（均匀缩放，保模型比例）：
+## - desk  0.734×0.384×0.392m ×1.95 → 双人课桌 1.43×0.75×0.77m（讲台桌 ×2.05）
+## - chair 0.200×0.470×0.200m ×1.90 → 0.38×0.89×0.38m，靠背在 -z、坐者朝 +z
+## - bunk  0.571×0.850×1.095m ×1.87 → 上下铺 1.07×1.59×2.05m，枕头在 -z 端
+## - table 0.841×0.327×0.447m ×2.26 → 食堂餐桌 1.90×0.74×1.01m
+## 子网格（desk 抽屉、bunk 枕头/被子等）按材质烘焙合并为单网格，
+## 每栋楼每种模型一个 MultiMeshInstance3D（custom_aabb=整栋包围盒做视锥剔除），
+## 不投影（与室内 inbox 批次一致）；碰撞为每套家具一个盒子，挂自有 StaticBody3D。
+
+static var _cur_building: String = ""
+static var _cur_bounds: AABB
+static var _furn_parent: Node3D
+static var _furn_root: Node3D
+static var _furn_body: StaticBody3D
+static var _furn_meshes: Dictionary = {} # model key -> ArrayMesh（失败为 null）
+static var _furn_xforms: Dictionary = {} # "building|model" -> Array[Transform3D]
+static var _furn_bounds: Dictionary = {} # "building|model" -> AABB
+static var _furn_mmis: Dictionary = {} # "building|model" -> MultiMeshInstance3D
+static var _furn_shapes: Dictionary = {} # "x|y|z" -> BoxShape3D
+static var _furn_failed: bool = false
+
+static func _model_spec(key: String) -> Dictionary:
+	match key:
+		"desk":
+			return {"path": "res://assets/models/kenney-desk.glb",
+				"size": Vector3(0.734, 0.384, 0.392), "tint": Color(0.72, 0.56, 0.36)}
+		"chair":
+			return {"path": "res://assets/models/kenney-chair.glb",
+				"size": Vector3(0.200, 0.470, 0.200), "tint": Color(0.62, 0.46, 0.30)}
+		"bunk":
+			return {"path": "res://assets/models/kenney-bed-bunk.glb",
+				"size": Vector3(0.571, 0.850, 1.095), "tint": Color(0.58, 0.50, 0.42)}
+		"table":
+			return {"path": "res://assets/models/kenney-table.glb",
+				"size": Vector3(0.841, 0.327, 0.447), "tint": Color(0.78, 0.66, 0.48)}
+	return {}
+
+## 确保挂载点与模型就绪。任一模型加载失败则整体回退程序化（返回 false），
+## 保证不会出现一半模型一半程序化的混排。
+static func _ensure_furniture() -> bool:
+	if _furn_failed:
+		return false
+	var parent: Node3D = WB._parent
+	if parent == null:
+		return false
+	if _furn_parent != parent or not is_instance_valid(_furn_root):
+		_furn_parent = parent
+		_furn_xforms.clear()
+		_furn_bounds.clear()
+		_furn_mmis.clear()
+		_furn_shapes.clear()
+		_furn_root = Node3D.new()
+		_furn_root.name = "InteriorFurniture"
+		parent.add_child(_furn_root)
+		_furn_body = StaticBody3D.new()
+		_furn_body.name = "InteriorFurnitureCollision"
+		_furn_root.add_child(_furn_body)
+	if _furn_meshes.is_empty():
+		for key in ["desk", "chair", "bunk", "table"]:
+			var mesh := _merged_model_mesh(key)
+			if mesh == null:
+				push_warning("Interior: 家具模型加载失败，回退程序化家具: " + key)
+				_furn_failed = true
+				_furn_meshes.clear()
+				return false
+			_furn_meshes[key] = mesh
+	return true
+
+## 把 GLB 内所有 MeshInstance3D 子网格按材质烘焙合并为一个 ArrayMesh（多 surface）。
+static func _merged_model_mesh(key: String) -> ArrayMesh:
+	var spec := _model_spec(key)
+	var scene: PackedScene = load(str(spec["path"]))
+	if scene == null:
+		return null
+	var inst: Node = scene.instantiate()
+	var by_mat: Dictionary = {} # Material -> Array[[Mesh, surface, Transform3D]]
+	var stack: Array = [inst]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			var rel := _rel_transform(mi, inst)
+			for si in mi.mesh.get_surface_count():
+				var mat: Material = mi.mesh.surface_get_material(si)
+				if not by_mat.has(mat):
+					by_mat[mat] = []
+				by_mat[mat].append([mi.mesh, si, rel])
+		for c in n.get_children():
+			stack.append(c)
+	inst.free()
+	if by_mat.is_empty():
+		return null
+	var am := ArrayMesh.new()
+	for mat in by_mat.keys():
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for entry_v in by_mat[mat]:
+			var entry: Array = entry_v
+			st.append_from(entry[0], int(entry[1]), entry[2])
+		st.commit(am)
+		am.surface_set_material(am.get_surface_count() - 1,
+			_remap_furniture_material(mat, spec["tint"]))
+	return am
+
+static func _rel_transform(n: Node, root_node: Node) -> Transform3D:
+	var t := Transform3D.IDENTITY
+	var cur: Node = n
+	while cur != null and cur != root_node:
+		if cur is Node3D:
+			t = (cur as Node3D).transform * t
+		cur = cur.get_parent()
+	return t
+
+## 镜像版 GLB 的材质色为 sRGB 值按 linear 存放，直接用会发白；
+## 按原色类别重映射到室内配色（木色/被褥蓝/枕头白/金属灰），并恢复受光材质。
+static func _remap_furniture_material(mat: Material, wood_tint: Color) -> Material:
+	var m := StandardMaterial3D.new()
+	m.roughness = 0.92
+	m.metallic = 0.0
+	m.shading_mode = StandardMaterial3D.SHADING_MODE_PER_PIXEL
+	var c := Color(0.8, 0.8, 0.8)
+	if mat is StandardMaterial3D:
+		c = (mat as StandardMaterial3D).albedo_color
+	if c.r > 0.95 and c.g > 0.95 and c.b > 0.95:
+		m.albedo_color = Color(0.93, 0.93, 0.90) # 枕头/床单白
+	elif c.r > 0.90 and c.g < 0.75 and c.b < 0.75:
+		m.albedo_color = Color(0.30, 0.45, 0.68) # 被褥（原粉色 → 宿舍蓝）
+	elif c.b > c.r and c.r > 0.80:
+		m.albedo_color = Color(0.55, 0.58, 0.62) # 金属抽屉面
+	else:
+		m.albedo_color = wood_tint # 木色（原发白木色 → 按模型给暖木色）
+	return m
+
+## 摆放一件模型家具。pos=地面中心点，yaw=模型 +z 朝向的偏航角，
+## collide_size 为模型本地轴向的碰撞盒尺寸（零向量=无碰撞），
+## collide_offset 为碰撞盒中心相对 pos 的世界偏移（y 自动抬半高）。
+## 返回 false 表示模型不可用，调用方应回退程序化。
+static func _place_model(key: String, pos: Vector3, yaw: float, scale_uniform: float,
+		collide_size: Vector3, collide_offset: Vector3) -> bool:
+	if not _ensure_furniture():
+		return false
+	var spec := _model_spec(key)
+	var size: Vector3 = spec["size"]
+	var basis := Basis(Vector3.UP, yaw).scaled(Vector3.ONE * scale_uniform)
+	# 模型本地中心（原点在角上：x∈[0,w]、z∈[-d,0]）
+	var local_center := Vector3(size.x * 0.5, 0.0, -size.z * 0.5)
+	var origin: Vector3 = pos - basis * local_center
+	var batch_key := _cur_building + "|" + key
+	if not _furn_xforms.has(batch_key):
+		_furn_xforms[batch_key] = []
+		_furn_bounds[batch_key] = _cur_bounds
+	_furn_xforms[batch_key].append(Transform3D(basis, origin))
+	if collide_size != Vector3.ZERO:
+		var shape_key := "%s|%s|%s" % [snappedf(collide_size.x, 0.01),
+			snappedf(collide_size.y, 0.01), snappedf(collide_size.z, 0.01)]
+		var shape: BoxShape3D
+		if _furn_shapes.has(shape_key):
+			shape = _furn_shapes[shape_key]
+		else:
+			shape = BoxShape3D.new()
+			shape.size = collide_size
+			_furn_shapes[shape_key] = shape
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		cs.transform = Transform3D(Basis(Vector3.UP, yaw),
+			pos + collide_offset + Vector3(0, collide_size.y * 0.5, 0))
+		_furn_body.add_child(cs)
+	return true
+
+## 每栋 build_interior 结束时把本栋家具变换刷进 MultiMesh（按栋分批做视锥剔除）。
+static func _flush_furniture() -> void:
+	if _furn_failed or not is_instance_valid(_furn_root):
+		return
+	var counts: Array = []
+	for batch_key in _furn_xforms.keys():
+		if not str(batch_key).begins_with(_cur_building + "|"):
+			continue
+		var model_key: String = str(batch_key).split("|")[1]
+		var transforms: Array = _furn_xforms[batch_key]
+		var mmi: MultiMeshInstance3D
+		if _furn_mmis.has(batch_key):
+			mmi = _furn_mmis[batch_key]
+		else:
+			mmi = MultiMeshInstance3D.new()
+			mmi.name = "Furniture_" + str(batch_key).replace("|", "_")
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mmi.custom_aabb = _furn_bounds[batch_key]
+			# 室内家具 150m 外不可见（隔窗也看不清），整批剔除省顶点
+			mmi.visibility_range_end = 150.0
+			mmi.visibility_range_end_margin = 20.0
+			_furn_root.add_child(mmi)
+			_furn_mmis[batch_key] = mmi
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = _furn_meshes[model_key]
+		mm.instance_count = transforms.size()
+		for i in transforms.size():
+			mm.set_instance_transform(i, transforms[i])
+		mmi.multimesh = mm
+		counts.append("%s=%d" % [model_key, transforms.size()])
+	if not counts.is_empty():
+		print("[Interior] furniture ", _cur_building, " ", " ".join(counts))
+
+## 模型课桌椅一套。facing=学生朝向。desk 模型抽屉面朝 +z（学生侧），
+## 故 desk 的 +z 对准 -facing；chair 坐者朝 +z，对准 facing。
+## 碰撞为桌+椅合并盒（挂在 desk 摆放上），椅子本身不再单独加。
+static func _model_desk_set(x: float, z: float, y: float, facing: Vector3, teacher: bool) -> bool:
+	var desk_scale: float = 2.05 if teacher else 1.95
+	var desk_yaw: float = atan2(-facing.x, -facing.z)
+	var chair_yaw: float = atan2(facing.x, facing.z)
+	# 碰撞盒：本地 x=桌宽方向、z=桌深+椅深方向，中心向椅子侧（-facing）偏 0.15
+	var collide_size := Vector3(1.50 if teacher else 1.43, 0.80 if teacher else 0.75, 1.35)
+	if not _place_model("desk", Vector3(x, y, z), desk_yaw, desk_scale,
+			collide_size, -facing * 0.15):
+		return false
+	var chair_pos: Vector2 = _off(x, z, facing, 0.0, -0.68)
+	_place_model("chair", Vector3(chair_pos.x, y, chair_pos.y), chair_yaw, 1.90,
+		Vector3.ZERO, Vector3.ZERO)
+	return true
+
+## 模型上下铺：长轴沿 z，枕头端（模型 -z）朝外墙（side 方向）。
+static func _model_bunk(x: float, z: float, y: float, side: int) -> bool:
+	var yaw: float = PI if side > 0 else 0.0
+	return _place_model("bunk", Vector3(x, y, z), yaw, 1.87,
+		Vector3(1.07, 1.59, 2.05), Vector3.ZERO)

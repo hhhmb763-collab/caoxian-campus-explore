@@ -10,6 +10,12 @@ signal driving_changed(driving: bool)
 
 const MAX_SPEED := 11.1 # 40 km/h
 const MAX_REVERSE := 3.0
+# 碰撞胶囊：轴向沿车身 Z（前 -z 后 +z）。车模长约 1.94m（前轮前端 -0.93
+# 至尾灯 +1.01）、宽约 0.64m（后视镜）；胶囊高 1.9 半径 0.34，
+# 前后 ±0.95、左右 ±0.34、底面贴地（中心 y=半径）与车模吻合。
+const CAPSULE_RADIUS := 0.34
+const CAPSULE_HEIGHT := 1.9
+const QUERY_LIFT := 0.06 ## 生成/落点查询时胶囊底部抬离地面，避免命中地面 slab
 
 var driving: bool = false
 var _speed: float = 0.0
@@ -23,6 +29,10 @@ var _camera: Camera3D
 var _headlight: SpotLight3D
 var _light_on: bool = false
 var _spawned: bool = false
+var _collision: CollisionShape3D
+var _pending_spawn_player: Node3D ## 生成请求排队到 _physics_process 执行（物理独立线程）
+var _pending_stop: bool = false ## 下车落点检查同样排队到物理 tick
+var _stop_player_pos: Vector3 ## 请求下车时玩家位置（识别传送后下车，勿把玩家拽回）
 
 static var _box_mesh: BoxMesh
 static var _cyl_mesh: CylinderMesh
@@ -56,21 +66,26 @@ func _part(parent: Node3D, pos: Vector3, size: Vector3, color: Color, rot: Vecto
 	return mi
 
 func _ready() -> void:
+	floor_snap_length = 0.3
+	floor_max_angle = deg_to_rad(50.0)
 	_build_model()
-	var cs := CollisionShape3D.new()
+	_collision = CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
-	cap.radius = 0.34
-	cap.height = 1.75
-	cs.shape = cap
-	cs.rotation.z = PI / 2.0
-	cs.position.y = 0.5
-	add_child(cs)
+	cap.radius = CAPSULE_RADIUS
+	cap.height = CAPSULE_HEIGHT
+	_collision.shape = cap
+	# CapsuleShape3D 默认轴向沿 Y；绕 X 旋转 90° 使轴向沿车身 Z
+	_collision.rotation.x = PI / 2.0
+	_collision.position.y = CAPSULE_RADIUS # 底面贴地，静止时车轮不陷地
+	_collision.disabled = true # 未生成前禁用碰撞，杜绝校园中心隐形障碍
+	add_child(_collision)
 	_camera = Camera3D.new()
 	_camera.fov = 65.0
 	_camera.far = 900.0
 	add_child(_camera)
 	visible = false
-	set_physics_process(false)
+	# 物理回调常开：未生成时只处理排队的生成/下车请求，不做移动
+	set_physics_process(true)
 
 func _build_model() -> void:
 	_visual = Node3D.new()
@@ -125,40 +140,85 @@ var _rider: Node3D
 func set_joystick(j: VirtualJoystick) -> void:
 	_joystick = j
 
-## 在玩家身旁空地生成；已有则移至身旁。尝试四个方向避开建筑/玩家重叠。
+## 在玩家身旁空地生成；已有则移至身旁。
+## 物理独立线程（run_on_separate_thread）下 direct_space_state 只能在
+## _physics_process 内访问，故此处只排队，下一物理 tick 真正生成。
 func spawn_beside(player: Node3D) -> void:
-	var basis_yaw := player.global_transform.basis
-	var candidates := [basis_yaw.x, -basis_yaw.x, -basis_yaw.z, basis_yaw.z]
-	var space := get_world_3d().direct_space_state
-	var placed := false
-	for dir in candidates:
-		var pos: Vector3 = player.global_position + Vector3(dir.x, 0, dir.z).normalized() * 2.4
-		pos.y = player.global_position.y + 0.1
-		var query := PhysicsShapeQueryParameters3D.new()
-		var cap := CapsuleShape3D.new()
-		cap.radius = 0.5
-		cap.height = 1.8
-		query.shape = cap
-		query.transform = Transform3D(Basis.IDENTITY, pos + Vector3(0, 0.6, 0))
-		query.collision_mask = 1
-		if space.intersect_shape(query, 4).is_empty():
-			global_position = pos
-			placed = true
-			break
-	if not placed:
-		global_position = player.global_position + Vector3(2.4, 0.1, 0)
-	_yaw = player.rotation.y
-	rotation.y = _yaw
-	_speed = 0.0
-	visible = true
-	_spawned = true
-	set_physics_process(true)
+	_pending_spawn_player = player
+
+func _do_spawn_beside(player: Node3D) -> void:
+	if driving or player == null or not is_instance_valid(player):
+		return
+	var yaw: float = player.rotation.y
+	var basis_yaw := Basis(Vector3.UP, yaw)
+	# 8 方向 × 3 圈半径逐个检查；fallback 同样检查，绝不无检查硬塞
+	var dirs: Array[Vector3] = [
+		basis_yaw.x, -basis_yaw.x, -basis_yaw.z, basis_yaw.z,
+		(basis_yaw.x - basis_yaw.z).normalized(),
+		(-basis_yaw.x - basis_yaw.z).normalized(),
+		(basis_yaw.x + basis_yaw.z).normalized(),
+		(-basis_yaw.x + basis_yaw.z).normalized(),
+	]
+	for dist in [2.4, 3.4, 4.4]:
+		for dir in dirs:
+			var flat := Vector3(dir.x, 0, dir.z).normalized()
+			var pos: Vector3 = player.global_position + flat * dist
+			pos.y = player.global_position.y
+			if _capsule_free(pos, yaw, CAPSULE_RADIUS, CAPSULE_HEIGHT,
+					true, [player]):
+				_yaw = yaw
+				rotation.y = _yaw
+				global_position = pos + Vector3(0, 0.05, 0)
+				velocity = Vector3.ZERO
+				_speed = 0.0
+				visible = true
+				_spawned = true
+				_collision.set_deferred("disabled", false)
+				reset_physics_interpolation() # 瞬移防插值拉丝
+				return
+	# 周围全被占：保持原状（已生成则留在原地，未生成则仍不生成），
+	# 不生成进建筑/墙体；玩家挪开后再点「电车」重试。
+
+## 胶囊在 pos（脚底/车底位置）处是否无障碍。查询胶囊底部抬高 QUERY_LIFT
+## 不命中地面；排除自身与 extra 中的碰撞体。仅可在 _physics_process 调用。
+func _capsule_free(pos: Vector3, yaw: float, radius: float, height: float,
+		axis_z: bool, extra_exclude: Array) -> bool:
+	var query := PhysicsShapeQueryParameters3D.new()
+	var cap := CapsuleShape3D.new()
+	cap.radius = radius
+	cap.height = height
+	query.shape = cap
+	# axis_z：电车胶囊绕 X 90° 轴向沿 Z，中心高=半径；否则玩家胶囊轴向
+	# 沿 Y，中心高=height/2。两者底部均抬高 QUERY_LIFT 不命中地面。
+	var basis := Basis(Vector3.UP, yaw)
+	var center_y: float
+	if axis_z:
+		basis = basis * Basis(Vector3.RIGHT, PI / 2.0)
+		center_y = radius + QUERY_LIFT
+	else:
+		center_y = height * 0.5 + QUERY_LIFT
+	query.transform = Transform3D(basis, pos + Vector3(0, center_y, 0))
+	query.collision_mask = 1
+	query.collide_with_bodies = true
+	query.collide_with_areas = false
+	var exclude: Array[RID] = [get_rid()]
+	for node in extra_exclude:
+		if node is CollisionObject3D:
+			exclude.append((node as CollisionObject3D).get_rid())
+	query.exclude = exclude
+	return get_world_3d().direct_space_state.intersect_shape(query, 4).is_empty()
 
 func is_spawned() -> bool:
 	return _spawned
 
 func distance_to_player(player: Node3D) -> float:
 	return global_position.distance_to(player.global_position) if _spawned else INF
+
+## 开关某节点全部 CollisionShape3D（驾驶中玩家隐形障碍修复）
+func _set_collision_enabled(node: Node, enabled: bool) -> void:
+	for child in node.get_children():
+		if child is CollisionShape3D:
+			(child as CollisionShape3D).set_deferred("disabled", not enabled)
 
 func start_driving(player: Node3D) -> bool:
 	if driving or not _spawned:
@@ -167,27 +227,60 @@ func start_driving(player: Node3D) -> bool:
 	_player = player
 	player.visible = false
 	player.set_physics_process(false)
+	_set_collision_enabled(player, false) # 上车点不留隐形玩家胶囊
+	if player.has_method("release_input_state"):
+		player.call("release_input_state")
 	_rider.visible = true
 	_camera.make_current()
 	driving_changed.emit(true)
 	return true
 
+## 下车：落点检查需访问物理空间，排队到下一物理 tick 执行（约 1/60s）。
 func stop_driving() -> void:
-	if not driving:
+	if not driving or _pending_stop:
 		return
+	_pending_stop = true
+	_stop_player_pos = _player.global_position if _player != null else global_position
+
+func _do_stop_driving() -> void:
 	driving = false
 	_speed = 0.0
+	velocity = Vector3.ZERO
 	_rider.visible = false
-	if _player != null:
-		var side := global_transform.basis.x
-		_player.global_position = global_position + Vector3(side.x, 0.2, side.z)
-		_player.rotation.y = _yaw
+	if _player != null and is_instance_valid(_player):
+		# 传送流程会先 stop_driving 再把玩家 setup 到目的地：
+		# 玩家位置已远离请求时位置则只恢复状态，不把玩家拽回电车旁。
+		var teleported: bool = _player.global_position.distance_to(
+				_stop_player_pos) > 3.0
+		if not teleported:
+			_player.global_position = _find_exit_pos()
+			_player.rotation.y = _yaw
+			_player.reset_physics_interpolation()
 		_player.visible = true
 		_player.set_physics_process(true)
+		_set_collision_enabled(_player, true)
 		if _player.get("camera") != null:
 			(_player.get("camera") as Camera3D).make_current()
 		_player = null
 	driving_changed.emit(false)
+
+## 下车落点：左右/前后 1.05m 与 1.6m 两圈逐个查玩家胶囊（底抬离地面、
+## 排除玩家与电车自身）；全被占则退到右侧上方 1.0m 落下（move_and_slide
+## 会把玩家挤出重叠），总好过恢复碰撞时嵌在墙里。
+func _find_exit_pos() -> Vector3:
+	var basis_yaw := Basis(Vector3.UP, _yaw)
+	var dirs: Array[Vector3] = [basis_yaw.x, -basis_yaw.x,
+			basis_yaw.z, -basis_yaw.z]
+	for dist in [1.05, 1.6]:
+		for dir in dirs:
+			var flat := Vector3(dir.x, 0, dir.z).normalized()
+			var pos: Vector3 = global_position + flat * dist
+			pos.y = global_position.y + 0.05
+			# 玩家胶囊 r0.35 h1.7（与 player.gd 常量一致）
+			if _capsule_free(pos, _yaw, 0.35, 1.7, false, [_player]):
+				return pos
+	var side := basis_yaw.x
+	return global_position + Vector3(side.x, 1.0, side.z)
 
 func toggle_light() -> bool:
 	_light_on = not _light_on
@@ -195,6 +288,17 @@ func toggle_light() -> bool:
 	return _light_on
 
 func _physics_process(delta: float) -> void:
+	# 先处理排队请求（物理空间访问只在此回调内，符合独立线程要求）；
+	# 下车先于生成，传送流程 stop->setup->spawn 顺序不乱。
+	if _pending_stop:
+		_pending_stop = false
+		_do_stop_driving()
+	if _pending_spawn_player != null:
+		var spawn_player := _pending_spawn_player
+		_pending_spawn_player = null
+		_do_spawn_beside(spawn_player)
+	if not _spawned:
+		return
 	var throttle := 0.0
 	var steer := 0.0
 	if driving:

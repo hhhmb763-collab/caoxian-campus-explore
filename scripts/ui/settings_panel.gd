@@ -2,21 +2,25 @@ class_name SettingsPanel
 extends CanvasLayer
 ## 设置面板：右上角「设置」按钮开关，半透明遮罩 + 居中滚动面板。
 ## 内容：帧率五档、画质五档 + 逐项参数（改任一项发 custom_param_changed，
-## 协调者切自定义后回 bind 刷新档位显示）、天气五档、FPS 性能悬浮窗开关。
+## 协调者切自定义后回 bind 刷新档位显示）、天气五档、FPS 性能悬浮窗开关、
+## 日志与反馈（错误上报开关 + 手动上传，M4 子 Agent E）。
 ## 本面板只发信号，不直接改 GameSettings；协调者统一应用 + 持久化后回 bind()。
+## 例外：日志区直接调 Autoload LogCenter（自带持久化），同时发信号供协调者监听。
 ## 集成方式：var panel := SettingsPanel.new(); add_child(panel); panel.bind(settings)
-## 并连接下方五个信号。
+## 并连接下方信号。
 
 signal fps_changed(value: int)
 signal quality_mode_changed(mode: int) # 0低 1中 2高 3自动 4自定义
 signal custom_param_changed(key: String, value: Variant) # render_scale/shadow_level/npc_cap/aa_mode/view_distance/tree_density/texture_quality
 signal perf_overlay_toggled(on: bool)
 signal weather_changed(name: String) # sunny/cloudy/rain/snow/storm
+signal log_reporting_toggled(on: bool) # 错误日志自动上报开关（默认开）
+signal log_upload_requested # 玩家点「上传日志/反馈问题」
 
 const WEATHER_KEYS: Array[String] = ["sunny", "cloudy", "rain", "snow", "storm"]
 const WEATHER_NAMES: Array[String] = ["大晴天", "多云", "雨天", "下雪", "打雷"]
 const SHADOW_NAMES: Array[String] = ["关", "低", "高"]
-const AA_NAMES: Array[String] = ["关", "FXAA", "MSAA 2x", "MSAA 4x"]
+const AA_NAMES: Array[String] = ["关", "MSAA 2x", "MSAA 4x"] # FXAA 在 Compatibility 下不支持，已移除
 const TEXTURE_NAMES: Array[String] = ["低", "中", "高"]
 
 var _root: Control # 遮罩 + 面板，关闭时整体隐藏
@@ -28,6 +32,9 @@ var _hint_label: Label
 var _quality_buttons: Array[Button] = []
 var _weather_buttons: Array[Button] = []
 var _perf_check: CheckButton
+var _log_check: CheckButton
+var _log_upload_btn: Button
+var _log_status: Label
 
 var _render_slider: HSlider
 var _render_value: Label
@@ -60,10 +67,17 @@ func bind(settings: GameSettings) -> void:
 		settings.npc_cap, settings.aa_mode, settings.view_distance,
 		settings.tree_density_val, settings.texture_quality)
 
+func _ready() -> void:
+	var lc := _log_center()
+	if lc != null and lc.has_signal("upload_finished"):
+		lc.upload_finished.connect(_on_log_upload_finished)
+	_refresh_log_section()
+
 func toggle_panel() -> void:
 	_root.visible = not _root.visible
 	if _root.visible:
 		_hint_label.text = GameSettings.refresh_rate_hint()
+		_refresh_log_section()
 
 func is_open() -> bool:
 	return _root.visible
@@ -92,8 +106,8 @@ func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 	_shadow_value.text = SHADOW_NAMES[clampi(shadow_level, 0, 2)]
 	_npc_slider.set_value_no_signal(clampi(npc_cap, 0, 60))
 	_npc_value.text = "%d 人" % int(round(_npc_slider.value))
-	_select(_aa_buttons, clampi(aa_mode, 0, 3))
-	_aa_value.text = AA_NAMES[clampi(aa_mode, 0, 3)]
+	_select(_aa_buttons, clampi(aa_mode, 0, 2))
+	_aa_value.text = AA_NAMES[clampi(aa_mode, 0, 2)]
 	_view_slider.set_value_no_signal(clampf(view_distance, 150.0, 600.0))
 	_view_value.text = "%d m" % int(round(_view_slider.value))
 	_tree_slider.set_value_no_signal(clampf(tree_density, 0.0, 1.0) * 100.0)
@@ -161,6 +175,50 @@ func _on_texture_toggled(on: bool, level: int) -> void:
 		_texture_value.text = TEXTURE_NAMES[level]
 		if not _refreshing:
 			custom_param_changed.emit("texture_quality", level)
+
+# ---------- 日志与反馈（直调 Autoload LogCenter，缺失时整区禁用不报错） ----------
+
+func _log_center() -> Node:
+	return get_node_or_null("/root/LogCenter") if is_inside_tree() else null
+
+func _refresh_log_section() -> void:
+	if _log_check == null:
+		return
+	var lc := _log_center()
+	if lc == null or not bool(lc.call("is_configured")):
+		_log_check.set_pressed_no_signal(false)
+		_log_check.disabled = true
+		_log_upload_btn.disabled = true
+		_log_status.text = "此版本未配置日志上报"
+		return
+	_log_check.disabled = false
+	_log_upload_btn.disabled = false
+	_log_check.set_pressed_no_signal(bool(lc.call("is_error_reporting_enabled")))
+	var pending: int = int(lc.call("pending_count"))
+	_log_status.text = "待上传 %d 条（无网自动缓存补传）" % pending if pending > 0 else "无待上传日志"
+
+func _on_log_reporting_toggled(on: bool) -> void:
+	if _refreshing:
+		return
+	var lc := _log_center()
+	if lc != null:
+		lc.call("set_error_reporting", on)
+	log_reporting_toggled.emit(on)
+
+func _on_log_upload_pressed() -> void:
+	log_upload_requested.emit()
+	var lc := _log_center()
+	if lc == null:
+		_log_status.text = "此版本未配置日志上报"
+		return
+	_log_status.text = "正在上传…"
+	lc.call("upload_feedback")
+
+func _on_log_upload_finished(success: bool, detail: String) -> void:
+	_log_status.text = detail
+	if success:
+		_refresh_log_section()
+		_log_status.text = detail
 
 # ---------- 界面构建 ----------
 
@@ -348,6 +406,36 @@ func _build_panel() -> void:
 	_perf_check.add_theme_color_override("font_focus_color", Color.WHITE)
 	_perf_check.toggled.connect(_on_perf_toggled)
 	content.add_child(_perf_check)
+	content.add_child(_make_separator())
+
+	# 5. 日志与反馈：错误自动上报开关（默认开）+ 手动上传
+	content.add_child(_make_section("日志与反馈"))
+	_log_check = CheckButton.new()
+	_log_check.text = "错误日志自动上报"
+	_log_check.focus_mode = Control.FOCUS_NONE
+	_log_check.custom_minimum_size = Vector2(0, 56)
+	_log_check.add_theme_font_override("font", WB.system_font())
+	_log_check.add_theme_font_size_override("font_size", 23)
+	_log_check.add_theme_color_override("font_color", Color.WHITE)
+	_log_check.add_theme_color_override("font_hover_color", Color.WHITE)
+	_log_check.add_theme_color_override("font_pressed_color", Color.WHITE)
+	_log_check.add_theme_color_override("font_hover_pressed_color", Color.WHITE)
+	_log_check.add_theme_color_override("font_focus_color", Color.WHITE)
+	_log_check.toggled.connect(_on_log_reporting_toggled)
+	content.add_child(_log_check)
+	_log_upload_btn = Button.new()
+	_log_upload_btn.text = "上传日志 / 反馈问题"
+	_log_upload_btn.focus_mode = Control.FOCUS_NONE
+	_log_upload_btn.custom_minimum_size = Vector2(0, 58)
+	_style_button(_log_upload_btn, 23)
+	_log_upload_btn.pressed.connect(_on_log_upload_pressed)
+	content.add_child(_log_upload_btn)
+	_log_status = _make_label("", 16, Color(1, 1, 1, 0.7))
+	_log_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(_log_status)
+	var privacy_note := _make_label("仅上报错误信息与设备型号/系统/游戏版本/玩家坐标等排障数据，不含账号等隐私", 16, Color(1, 1, 1, 0.7))
+	privacy_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(privacy_note)
 
 ## 一行等宽大按钮的容器（自带 ButtonGroup 保证单选）
 func _make_option_row(parent: Container) -> HBoxContainer:

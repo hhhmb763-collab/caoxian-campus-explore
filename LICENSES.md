@@ -6,6 +6,14 @@
 |---|---|---|---|
 | `assets/models/kenney-tree-oak.glb` | Kenney Nature Kit https://kenney.nl/assets/nature-kit | CC0，无需署名 | 原高约 1.23m，缩放 ×4.4~6.0 至真实树高；MultiMesh 批处理 + 树干碰撞 |
 | `assets/models/kenney-sedan.glb` | Kenney Car Kit https://kenney.nl/assets/car-kit | CC0，无需署名 | 原长约 2.55m，缩放 ×1.8 至约 4.6m；另加盒碰撞 |
+| `assets/models/kenney-desk.glb` | Kenney Furniture Kit https://kenney.nl/assets/furniture-kit | CC0，无需署名 | 10,892 B / 198 面；原 0.734×0.384×0.392m，×1.95 校准为双人课桌 1.43×0.75×0.77m（讲台桌 ×2.05）；室内按栋 MultiMesh + 桌椅合并盒碰撞 |
+| `assets/models/kenney-chair.glb` | Kenney Furniture Kit（同上） | CC0，无需署名 | 7,524 B / 170 面；原 0.200×0.470×0.200m，×1.90 校准为 0.38×0.89×0.38m；教室/食堂椅，MultiMesh 批处理 |
+| `assets/models/kenney-bed-bunk.glb` | Kenney Furniture Kit（同上） | CC0，无需署名 | 22,712 B / 580 面；原 0.571×0.850×1.095m，×1.87 校准为上下铺 1.07×1.59×2.05m；宿舍 MultiMesh + 盒碰撞，被褥重映射为蓝色 |
+| `assets/models/kenney-table.glb` | Kenney Furniture Kit（同上） | CC0，无需署名 | 5,736 B / 120 面；原 0.841×0.327×0.447m，×2.26 校准为食堂餐桌 1.90×0.74×1.01m；MultiMesh + 餐桌椅合并盒碰撞 |
+| `assets/models/kenney-character-male-f.glb` | Kenney Mini Characters https://kenney.nl/assets/mini-characters | CC0，无需署名 | 125,808 B / 749 面；原高 0.671m，×2.40 校准为约 1.61m；NPC 学生，walk/idle 骨骼动画，校服按骨骼分区 UV 换色（红白/蓝黑） |
+| `assets/models/kenney-character-female-e.glb` | Kenney Mini Characters（同上） | CC0，无需署名 | 126,420 B / 804 面；原高 0.716m（含发髻），×2.40 校准为约 1.72m；NPC 学生，同上 |
+
+注：上表后 6 个文件于 2026-12-22 经 CC0 重打包镜像 codepawl/kenney-glb（Hugging Face 数据集，engine 档单个 GLB）逐个下载，原始作者与许可均为 Kenney CC0-1.0；镜像版家具材质色为 sRGB 值按 linear 存放，代码中已按类别重映射到室内配色并恢复受光材质。角色模型为大头 Q 版比例，与玩家正常比例不同，`scripts/systems/npc.gd` 的 `USE_MODEL` 可一键回退程序化学生。
 
 未采用现成模型的：两轮小电车（无合适 CC0 模型，程序化建模，车轮可转）、建筑/校门/篮球架/跑道（须按真实校园尺寸程序化生成）。
 Quaternius 新包 QAL 许可禁止再分发资产本身，QAL 模型不入公开仓库。

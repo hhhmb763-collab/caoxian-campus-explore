@@ -4,14 +4,120 @@ extends CanvasLayer
 ## 顶部左操作提示、顶部中央位置名、屏幕中心准星点。
 ## 集成方式：var hud := HUD.new(); add_child(hud); hud.bind_player(player)
 ## bind_player 会自动把摇杆接给玩家并连接全部按钮，无需再手动 set_joystick。
+## 模态（设置/地图）打开时协调者应调 hud.set_input_enabled(false) 关闭、
+## 关闭面板后调 true；摇杆与游戏按钮走 _gui_input，上层全屏遮罩
+## 本身也会挡住按下事件，此开关是双保险并负责释放按住状态。
+
+## 游戏动作按钮：官方 Button 不支持多点触控（鼠标模拟同时只能按一个），
+## 故自绘 Control 按触摸 index 跟踪，摇杆+视角+跳跃三指同按互不干扰。
+## 真实鼠标同样可用；触摸模拟鼠标（device=DEVICE_ID_EMULATION）忽略防重复。
+class TouchGameButton:
+	extends Control
+	signal button_down
+	signal button_up
+
+	var text: String = "":
+		set(v):
+			text = v
+			if _label != null:
+				_label.text = v
+	var _label: Label
+	var _touch_index: int = -1
+	var _mouse_down: bool = false
+	var _enabled: bool = true
+
+	func _init() -> void:
+		mouse_filter = MOUSE_FILTER_STOP
+		focus_mode = FOCUS_NONE
+		_label = Label.new()
+		_label.set_anchors_preset(PRESET_FULL_RECT)
+		_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_label.mouse_filter = MOUSE_FILTER_IGNORE
+		_label.add_theme_font_override("font", WB.system_font())
+		_label.add_theme_font_size_override("font_size", 25)
+		_label.add_theme_color_override("font_color", Color.WHITE)
+		add_child(_label)
+
+	func is_pressed() -> bool:
+		return _touch_index != -1 or _mouse_down
+
+	func set_enabled(enabled: bool) -> void:
+		_enabled = enabled
+		mouse_filter = MOUSE_FILTER_STOP if enabled else MOUSE_FILTER_IGNORE
+		if not enabled:
+			_release()
+
+	func _release() -> void:
+		if is_pressed():
+			_touch_index = -1
+			_mouse_down = false
+			queue_redraw()
+			button_up.emit()
+
+	func _press() -> void:
+		queue_redraw()
+		button_down.emit()
+
+	func _notification(what: int) -> void:
+		# 失焦/隐藏（切后台、飞行按钮隐藏升降钮）时释放，防升降卡住
+		if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+			_release()
+		elif what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
+			_release()
+
+	func _gui_input(event: InputEvent) -> void:
+		if not _enabled:
+			return
+		if event is InputEventScreenTouch:
+			var touch := event as InputEventScreenTouch
+			if touch.pressed:
+				if _touch_index == -1 and not _mouse_down:
+					_touch_index = touch.index
+					_press()
+				accept_event()
+			elif touch.index == _touch_index:
+				_release() # 含 touch.canceled
+				accept_event()
+		elif event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.device == InputEvent.DEVICE_ID_EMULATION \
+					or mb.button_index != MOUSE_BUTTON_LEFT:
+				return
+			if mb.pressed:
+				if _touch_index == -1 and not _mouse_down:
+					_mouse_down = true
+					_press()
+				accept_event()
+			elif _mouse_down:
+				_release()
+				accept_event()
+
+	func _draw() -> void:
+		var bg := Color(0.2, 0.38, 0.62, 0.75) if is_pressed() \
+				else Color(0.05, 0.08, 0.12, 0.55)
+		var style := StyleBoxFlat.new()
+		style.bg_color = bg
+		style.corner_radius_top_left = 24
+		style.corner_radius_top_right = 24
+		style.corner_radius_bottom_left = 24
+		style.corner_radius_bottom_right = 24
+		style.border_color = Color(1, 1, 1, 0.35)
+		style.border_width_left = 2
+		style.border_width_top = 2
+		style.border_width_right = 2
+		style.border_width_bottom = 2
+		draw_style_box(style, Rect2(Vector2.ZERO, size))
 
 var joystick: VirtualJoystick
 
 var _player: Player
 var _location_label: Label
-var _fly_button: Button
-var _up_button: Button
-var _down_button: Button
+var _fly_button: TouchGameButton
+var _up_button: TouchGameButton
+var _down_button: TouchGameButton
+var _game_buttons: Array[TouchGameButton] = []
+var _input_enabled: bool = true
 
 func _init() -> void:
 	layer = 10
@@ -34,6 +140,19 @@ func bind_player(p: Player) -> void:
 		_player.fly_changed.connect(_on_fly_changed)
 		_update_fly_ui(_player.flying)
 
+## 模态开关：设置/地图打开时调 false，关闭后调 true。
+## 禁用会释放摇杆与全部游戏按钮的按住状态，并清玩家升降/视角状态。
+func set_input_enabled(enabled: bool) -> void:
+	_input_enabled = enabled
+	joystick.set_enabled(enabled)
+	for btn in _game_buttons:
+		btn.set_enabled(enabled)
+	if not enabled and _player != null:
+		_player.release_input_state()
+
+func is_input_enabled() -> bool:
+	return _input_enabled
+
 ## 设置顶部中央位置名（如「图书馆」「操场」），空字符串则隐藏。
 func set_location(text: String) -> void:
 	_location_label.text = text
@@ -48,6 +167,9 @@ func _update_fly_ui(flying: bool) -> void:
 	_fly_button.modulate = Color(1.25, 1.15, 0.75) if flying else Color.WHITE
 	_up_button.visible = flying
 	_down_button.visible = flying
+	if not flying and _player != null:
+		_player.set_vertical(1.0, false)
+		_player.set_vertical(-1.0, false)
 
 func _build_joystick() -> void:
 	joystick = VirtualJoystick.new()
@@ -67,12 +189,12 @@ func _build_buttons() -> void:
 	# 右下 2×2 按钮组，每钮 88×88、间距 16、距右/下边缘 36px：
 	#   [上升] [飞行]
 	#   [下降] [跳跃]
-	var jump_btn: Button = _make_button("跳跃", -124, -124)
+	var jump_btn: TouchGameButton = _make_button("跳跃", -124, -124)
 	jump_btn.button_down.connect(func() -> void:
 		if _player != null:
 			_player.press_jump())
 	_fly_button = _make_button("飞行", -124, -228)
-	_fly_button.pressed.connect(func() -> void:
+	_fly_button.button_down.connect(func() -> void:
 		if _player != null:
 			_player.toggle_fly())
 	_up_button = _make_button("上升", -228, -228)
@@ -80,23 +202,19 @@ func _build_buttons() -> void:
 	_down_button = _make_button("下降", -228, -124)
 	_bind_vertical(_down_button, -1.0)
 
-## 升降按钮按住生效、松开停止；手指滑出按钮也停止，避免卡住持续升降。
-func _bind_vertical(btn: Button, dir: float) -> void:
+## 升降按钮按住生效、松开/取消/失焦/隐藏停止（TouchGameButton 保证发 button_up）
+func _bind_vertical(btn: TouchGameButton, dir: float) -> void:
 	btn.button_down.connect(func() -> void:
 		if _player != null:
 			_player.set_vertical(dir, true))
 	btn.button_up.connect(func() -> void:
 		if _player != null:
 			_player.set_vertical(dir, false))
-	btn.mouse_exited.connect(func() -> void:
-		if _player != null:
-			_player.set_vertical(dir, false))
 
-## 在右下角锚定创建一个 88×88 按钮，(right, bottom) 为其右下角相对屏幕右下角的偏移
-func _make_button(text: String, right: float, bottom: float) -> Button:
-	var btn := Button.new()
+## 在右下角锚定创建一个 88×88 游戏按钮，(right, bottom) 为其右下角相对屏幕右下角的偏移
+func _make_button(text: String, right: float, bottom: float) -> TouchGameButton:
+	var btn := TouchGameButton.new()
 	btn.text = text
-	btn.focus_mode = Control.FOCUS_NONE # 防止空格键触发被聚焦的按钮
 	btn.anchor_left = 1.0
 	btn.anchor_top = 1.0
 	btn.anchor_right = 1.0
@@ -105,32 +223,9 @@ func _make_button(text: String, right: float, bottom: float) -> Button:
 	btn.offset_top = bottom - 88
 	btn.offset_right = right
 	btn.offset_bottom = bottom
-	btn.add_theme_font_override("font", WB.system_font())
-	btn.add_theme_font_size_override("font_size", 25)
-	btn.add_theme_color_override("font_color", Color.WHITE)
-	btn.add_theme_color_override("font_hover_color", Color.WHITE)
-	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
-	btn.add_theme_color_override("font_focus_color", Color.WHITE)
-	btn.add_theme_stylebox_override("normal", _button_style(Color(0.05, 0.08, 0.12, 0.55)))
-	btn.add_theme_stylebox_override("hover", _button_style(Color(0.05, 0.08, 0.12, 0.55)))
-	btn.add_theme_stylebox_override("pressed", _button_style(Color(0.2, 0.38, 0.62, 0.75)))
-	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	add_child(btn)
+	_game_buttons.append(btn)
 	return btn
-
-func _button_style(bg: Color) -> StyleBoxFlat:
-	var s := StyleBoxFlat.new()
-	s.bg_color = bg
-	s.corner_radius_top_left = 24
-	s.corner_radius_top_right = 24
-	s.corner_radius_bottom_left = 24
-	s.corner_radius_bottom_right = 24
-	s.border_color = Color(1, 1, 1, 0.35)
-	s.border_width_left = 2
-	s.border_width_top = 2
-	s.border_width_right = 2
-	s.border_width_bottom = 2
-	return s
 
 func _build_labels() -> void:
 	# 顶部左：操作提示小字

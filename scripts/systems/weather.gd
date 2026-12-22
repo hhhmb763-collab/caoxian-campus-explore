@@ -8,7 +8,8 @@ extends Node3D
 signal weather_changed(name: String)
 
 const NAMES := {"sunny": "大晴天", "cloudy": "多云", "rain": "雨天", "snow": "下雪", "storm": "打雷"}
-# 每档参数：[日照强度, 日照颜色, 环境光强度, 雾密度, 雾颜色, 天顶色, 地平线色, 雨量0-1, 雪量0-1, 地面覆盖色, 地面覆盖alpha]
+# 每档参数：[日照强度, 日照颜色, 环境光强度, 雾密度, 雾颜色, 天顶色, 地平线色, 雨量(雨1.0/雷雨1.4), 雪量0-1, 地面覆盖色, 地面覆盖alpha]
+# 雨粒子 amount 按雷雨峰值 1.4 定额，amount_ratio=雨量/1.4×密度，保证雷雨>雨天
 const PARAMS := {
 	"sunny": [1.0, Color(1, 0.97, 0.9), 0.4, 0.00012, Color(0.78, 0.86, 0.94), Color(0.25, 0.5, 0.9), Color(0.75, 0.85, 0.95), 0.0, 0.0, Color(1, 1, 1), 0.0],
 	"cloudy": [0.55, Color(0.9, 0.92, 0.95), 0.5, 0.0006, Color(0.7, 0.74, 0.8), Color(0.45, 0.55, 0.68), Color(0.72, 0.76, 0.82), 0.0, 0.0, Color(0.4, 0.42, 0.45), 0.08],
@@ -140,7 +141,7 @@ func _apply(p: Array) -> void:
 	_sky_mat.sky_horizon_color = (p[6] as Color).lerp(night_hor, time_sky_dark)
 	_sky_mat.ground_horizon_color = (p[6] as Color).lerp(night_hor, time_sky_dark)
 	var density: float = [0.0, 0.55, 1.0][_quality] # 低档关粒子只留雾效，中档减半
-	_rain.amount_ratio = clampf(float(p[7]) * density, 0.0, 1.0)
+	_rain.amount_ratio = clampf(float(p[7]) / 1.4 * density, 0.0, 1.0)
 	_rain.emitting = _rain.amount_ratio > 0.01
 	_snow.amount_ratio = clampf(float(p[8]) * density, 0.0, 1.0)
 	_snow.emitting = _snow.amount_ratio > 0.01
@@ -151,7 +152,7 @@ func _apply(p: Array) -> void:
 
 func _make_particles(is_rain: bool) -> GPUParticles3D:
 	var gp := GPUParticles3D.new()
-	gp.amount = 2600 if is_rain else 1600
+	gp.amount = 3640 if is_rain else 1600 # 雨: 2600×1.4 雷雨峰值定额
 	gp.lifetime = 1.1 if is_rain else 6.0
 	gp.local_coords = false
 	gp.emitting = false

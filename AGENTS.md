@@ -28,7 +28,7 @@
 - [x] **M1** 素材核对 + 真实尺寸（427×326m，19 个建筑/场地量算坐标表）
 - [x] **M2** 公开仓库 + 引擎无关数据表 + Godot 工程骨架（数据驱动生成建筑/道路/操场/广场，headless 校验通过）
 - [x] **M3** 玩家控制 + 建筑可进入 + 设置页 + 功能包（地图传送/导航、昼夜手电、拍照、小地图指南针、默认第三人称+校服换装、打卡、NPC 随机互动、小电车、天气五档）已集成，headless+截图校验通过，真机待测
-- [ ] **M4** 精细化还原专项（用户反馈粗糙像塑料）：视觉样板已完成一轮（程序化纹理/配色去饱和/光照校准/立面分格/地标/地面道具），对照航拍迭代中；APK 发布前完成
+- [x] **M4** 精细化全校推广 + 官方文档审计修复（错误 4/5/6/7/8/9/10/11/12/13 已修）+ Kenney 家具/角色模型 + 日志上传集成；headless+截图校验通过，真机待测
 - [ ] **M5** 云端构建工作流 + Release APK + 验证交付
   - 预研已完成待修正：D 的 workflow/preset（须按 COMPATIBILITY.md 升级 Godot ≥4.5 模板、minSdk=31、16KB 对齐校验）
 
@@ -51,16 +51,16 @@
 - 下期路线图：操场跑圈计时、篮球投篮小游戏、上下课铃声与作息表、季节切换、主楼电梯与天台、拍照存安卓相册。
 
 ### 系统与处理器适配
-- 适配范围：骁龙 + 天玑芯片，Android 12~17；**minSdk = 31，targetSdk = 36**（跟随 Godot 当前稳定模板 android-36 + NDK 29，不手动改 37）。
+- 适配范围：骁龙 + 天玑芯片，Android 12~17；**minSdk = 31，targetSdk = 35**（M4 审计定版：钉死 Godot 4.5.1 + Gradle 构建使 min/target 真正落地；此前 target36 系串版已修正，安卓 17 设备运行 target35 正常）。
 - 只构建 **arm64-v8a**；渲染器 **Compatibility（OpenGL ES 3.0）** 默认出货，Mobile（Vulkan）仅实验。
 - 纹理压缩 **ETC2**（ASTC 在 Compatibility 下禁用）。
-- **16KB page size**：用 Godot ≥4.5 导出模板（NDK r28+），CI 强制校验 ELF 对齐（llvm-objdump LOAD align 2**14、zipalign -P 16），不合格构建失败。
+- **16KB page size**：用 Godot 4.5.1 导出模板（NDK r28b），CI 强制校验 ELF 对齐（llvm-objdump LOAD align 2**14、zipalign -P 16），不合格构建失败。
 - 目标真机：一加 Ace 5（PKG110，Android 17，arm64）。
 
 ### 画质与帧率设置
 - 帧率五档：30/45/60/90/120，默认 60；按屏幕刷新率提示，90/120 档注明发热耗电；物理 tick 固定 60 + 物理插值。
 - 画质：低/中/高/自动（按 GPU 推荐）/自定义，切换即时生效不重启，持久化保存。
-- 自定义逐项：渲染缩放 50%~100%（步进 5%）、阴影 关/低/高、路人数量 0~60、抗锯齿 关/FXAA/MSAA 2x/MSAA 4x、可视距离 150~600m、树木密度 0%~100%、贴图质量 低/中/高（mipmap bias 运行时生效）。预设档位本质是给这些参数赋一组值，改任一项自动切自定义。
+- 自定义逐项：渲染缩放 50%~100%（步进 5%）、阴影 关/低/高、路人数量 0~60、抗锯齿 关/MSAA 2x/MSAA 4x（FXAA 在 Compatibility 下官方不支持，审计后移除）、可视距离 150~600m、树木密度 0%~100%、贴图质量 低/中/高（mipmap bias 运行时生效）。预设档位本质是给这些参数赋一组值，改任一项自动切自定义。
 - 天气系统：大晴天/多云/雨天/下雪/打雷五档，设置页+游戏内快捷按钮切换，平滑过渡约3秒，默认大晴天持久化；雨雪粒子随画质档位缩放（低档关粒子只留雾效），打雷含闪电闪烁+程序化生成雷声，积雪/湿地面用覆盖层表现。
 - FPS 性能悬浮窗：FPS/帧时间/1% low、档位、draw calls、节点数、内存/显存、GPU 名称、玩家坐标；默认关，设置/F3 开关，0.5s 刷新，状态持久化。
 
@@ -98,4 +98,19 @@ docs/              reference/compatibility/assets/ci-notes 与截图
 - 规格变更、里程碑完成、用户新要求落地时，同步更新本文件对应章节与第 3 节勾选状态，提交说明注明「更新 AGENTS.md」。
 - **三文件同步**：用户新要求先记 `REQUIREMENTS.md`，实现后更新 `IMPLEMENTED.md`（实现方式/验证情况/所在文件，不得把未做的写成已做）与本文件进度，三文件随代码提交同步。
 - 素材/兼容/模型参考文档更新后，同步副本到 `docs/reference.md`、`docs/compatibility.md`、`docs/assets.md`。
-- **官方文档审计**：新写代码前先查 Godot 官方文档对应章节（docs.godotengine.org）；审计报告（仓库外 `DOCS_AUDIT.md`）出来后逐条落实（错误必修、风险评估后修），修复情况记录到 `IMPLEMENTED.md`；本地 4.4.1 与 CI ≥4.5 模板 API 差异以 CI 构建版本为准校验。
+- **官方文档审计**：新写代码前先查 Godot 官方文档对应章节（docs.godotengine.org）；审计报告（仓库外 `~/workspace/caoxian-campus-reference/DOCS_AUDIT.md`，错误13/风险10/优化7）已逐条落实：触屏三件套、载具碰撞、FXAA、性能窗、雷雨雨量已修（见 IMPLEMENTED.md）；导出定版方案 M5 落地。本地官方文档库 `~/workspace/caoxian-campus-reference/godot-docs/`（4.4/4.5 双版本，INDEX.md 检索法），写代码前优先查本地文档；本地 4.4.1 与 CI 4.5.1 模板 API 差异以 CI 构建版本为准校验。
+
+## 8. 规范化（后续所有 Agent 遵守，方便维护开发）
+
+- **目录规范**：见第 6 节，新文件按职责归位，根目录只留核心文件；移动用 `git mv` 并同步引用。
+- **命名约定**：文件/目录 snake_case；类名 PascalCase 且避免通用名冲突；信号过去式；常量 UPPER_SNAKE；私有变量/函数 `_` 前缀。
+- **代码风格**：GDScript 尽量静态类型标注（变量/参数/返回值），循环变量参与运算加显式类型防推断坑；文件头注释说明职责与接口；关键逻辑注释写「为什么」不写「是什么」；不留调试 print（校验日志加模块前缀）。
+- **文档三件套同步**：用户新要求先记 `REQUIREMENTS.md`，实现后更新 `IMPLEMENTED.md` 与本文件进度，三文件随代码同提交；未做/未验证如实标注。
+- **查官方文档后写代码**：新 API/新领域先查本地文档库 `~/workspace/caoxian-campus-reference/godot-docs/` 对应版本章节，审计问题逐条落实并记录。
+- **提交信息规范**：`M<里程碑> <一句话内容>，更新 AGENTS/REQUIREMENTS/IMPLEMENTED`；一提交一主题，不混入无关改动；密钥/本地配置绝不入库。
+- **版本号与 CHANGELOG**：从 0.1.0 起每发布递增，`project.godot config/version`、export_presets version/name、CHANGELOG 对应小节三处同步。
+- **发布流程**：推 tag → GitHub Actions 云端构建（Godot 4.5.1+Gradle、arm64、minSdk31/target35）→ CI 校验门禁（sdkVersion/targetSdkVersion、16KB ELF 对齐、zipalign -P 16、包内含 log_config.cfg）→ Release 说明取 CHANGELOG 对应小节、APK 文件名带版本号；不停止正在进行的构建。
+- **测试校验清单**：headless import+运行无脚本错误 → 关键视角截图目检 → 性能数据（节点/draw call）记录 → 真机待测项在 IMPLEMENTED.md 标注，未测不宣称已测。
+- **现成资产许可登记**：只用 CC0/宽松许可单个模型，入仓前验证导入与尺寸，`LICENSES.md` 逐个登记来源/许可/缩放；QAL 等禁再分发资产不入仓。
+- **日志上报**：日志中心应用「曹县校园探索」（包名 io.github.hhhmb763.caoxiancampus），密钥只存仓库 Secrets `LOG_CENTER_KEY`，CI 注入 `log_config.cfg`（已 gitignore），代码不硬编码；本地无密钥自动禁用。设置页可关错误自动上报，手动反馈附坐标/画质/帧率/天气/设备/版本/session_id，无网离线队列补传，不传隐私。
+- **代码审查闭环**：每里程碑由独立审查 Agent 产出审查报告，整理入库 `docs/code-review.md`（错误清单）；逐条修复后编写 `docs/code-review-fixed.md`（或同文件状态列）记录每条已修复+验证方式+验证结果（headless/截图/真机待测如实标注）；未修复注明原因与排期。审查→修复→验证记录闭环后才算里程碑完成。

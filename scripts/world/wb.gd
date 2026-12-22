@@ -10,6 +10,7 @@ static var _shape_cache: Dictionary = {}
 static var _font: SystemFont
 ## 置 true 时 box 批次改入 "inbox"（不投影），供室内生成用，避免 44k 室内实例进阴影图
 static var no_shadow: bool = false
+static var _label_count: int = 0 ## Label3D 数（每个约 1 draw call），finalize 时打印统计
 
 static func system_font() -> SystemFont:
 	if _font == null:
@@ -21,6 +22,7 @@ static func begin(parent: Node3D) -> void:
 	_parent = parent
 	_batches.clear()
 	_shape_cache.clear()
+	_label_count = 0
 	_body = StaticBody3D.new()
 	_body.name = "WorldCollision"
 	parent.add_child(_body)
@@ -47,7 +49,7 @@ static func _add(kind: String, pos: Vector3, size: Vector3, color: Color, rot: V
 		cs.transform = Transform3D(Basis.from_euler(rot), pos)
 		_body.add_child(cs)
 
-## 盒子。kind: "box" 不透明 / "glass" 玻璃 / "glow" 自发光
+## 盒子。kind: "box" 不透明 / "glass" 玻璃 / "glow" 自发光 / "roof" 屋面（疏分格纹理）
 static func box(pos: Vector3, size: Vector3, color: Color, collide: bool = false, yaw: float = 0.0, kind: String = "box") -> void:
 	_add(kind, pos, size, color, Vector3(0, yaw, 0), collide)
 
@@ -70,6 +72,7 @@ static func label(text: String, pos: Vector3, height_m: float, color: Color = Co
 	l.modulate = color
 	l.outline_size = 16
 	l.outline_modulate = Color(0.08, 0.1, 0.16, 0.9)
+	_label_count += 1
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	l.double_sided = true
 	l.position = pos
@@ -85,6 +88,7 @@ static func sign_label(text: String, pos: Vector3, height_m: float, color: Color
 	l.modulate = color
 	l.outline_size = 10
 	l.outline_modulate = Color(0, 0, 0, 0.55)
+	_label_count += 1
 	l.double_sided = true
 	l.position = pos
 	l.rotation.y = yaw
@@ -117,16 +121,21 @@ static func _material(kind: String) -> StandardMaterial3D:
 	m.albedo_color = Color.WHITE
 	m.roughness = 0.94
 	m.metallic = 0.0
-	if kind in ["box", "inbox", "cyl"]:
+	if kind in ["box", "inbox", "cyl", "roof"]:
 		m.albedo_texture = _detail_texture()
 		m.uv1_triplanar = true
-		m.uv1_scale = Vector3(0.55, 0.55, 0.55)
+		# 屋面分格更疏（瓦垄/板缝尺度），墙面细噪声
+		var sc := 0.22 if kind == "roof" else 0.55
+		m.uv1_scale = Vector3(sc, sc, sc)
 		m.roughness_texture = _detail_texture()
+		if kind == "roof":
+			m.roughness = 0.82
 	if kind == "glass":
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		m.albedo_color = Color(0.92, 0.97, 1.0, 0.58)
-		m.roughness = 0.08
-		m.metallic = 0.65 # 玻璃反光感（反射天空）
+		# 深色铝合金窗感（航拍）：低透明度避免白墙透出变 pale，保留天空反光
+		m.albedo_color = Color(0.62, 0.72, 0.82, 0.86)
+		m.roughness = 0.16
+		m.metallic = 0.45
 	elif kind == "glow":
 		m.emission_enabled = true
 		m.emission = Color(1, 0.95, 0.85)
@@ -155,6 +164,15 @@ static func _mesh(kind: String) -> Mesh:
 			return b
 
 static func finalize() -> void:
+	var total := 0
+	var parts: Array[String] = []
+	for kind in _batches.keys():
+		var n: int = (_batches[kind]["t"] as Array).size()
+		total += n
+		parts.append("%s=%d" % [kind, n])
+	print("[WB] batches=", _batches.size(), " instances=", total, " (", ", ".join(parts),
+		") labels=", _label_count, " collision_shapes=", _body.get_child_count(),
+		" est_draw_calls=", _batches.size() + _label_count)
 	for kind in _batches.keys():
 		var data: Dictionary = _batches[kind]
 		var transforms: Array = data["t"]

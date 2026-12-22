@@ -28,6 +28,7 @@ static func build() -> void:
 	_stand()
 	_plaza()
 	_teaching_buildings()
+	_training_and_north()
 
 
 # ---------------------------------------------------------------- 主楼
@@ -198,6 +199,14 @@ static func _stand() -> void:
 		WB.sphere(Vector3(75.42, ring_y[i], ring_z[i]), Vector3(0.22, 2.1, 2.1), ring_colors[i])
 		WB.sphere(Vector3(75.52, ring_y[i], ring_z[i]), Vector3(0.22, 1.48, 1.48), Color.html("#e8e4d8"))
 
+	# 背景墙山水壁画（五环下方：青绿山形折面 + 红日，运动会帧）
+	for i in range(5):
+		var mz := cz - 13.0 + i * 6.5
+		WB.box_rot(Vector3(75.38, 3.1, mz), Vector3(0.14, 3.4, 4.6), Color.html("#4e7d5a"), Vector3(0.6 if i % 2 == 0 else -0.6, 0, 0))
+	WB.sphere(Vector3(75.4, 5.6, cz - 11.0), Vector3(0.18, 1.5, 1.5), C_RED)
+	# 走道扶手
+	for az2: float in [cz - 12.0, cz - 9.0, cz + 9.0, cz + 12.0]:
+		WB.box_rot(Vector3(80.7, 3.75, az2), Vector3(9.6, 0.09, 0.09), C_SILVER, Vector3(0, 0, -0.43))
 	# 顶棚：后立柱 + 斜顶（东缘抬高）+ 斜撑 + 前沿横梁挂红横幅
 	for i in range(5):
 		var pz := cz - 20.0 + i * 10.0
@@ -277,7 +286,9 @@ static func _teaching_buildings() -> void:
 		var cz := czs[k]
 		var east_x := 71.0
 		# 东山墙竖字（朝东）
-		WB.sign_label("%d\n教\n学\n楼" % nums[k], Vector3(east_x + 0.35, 11.2, cz - 6.0), 1.7, C_GOLD, PI / 2.0)
+		WB.sphere(Vector3(east_x + 0.3, 15.6, cz - 6.0), Vector3(0.22, 1.9, 1.9), C_GOLD)
+		WB.sign_label(str(nums[k]), Vector3(east_x + 0.48, 15.6, cz - 6.0), 1.25, C_RED_DARK, PI / 2.0)
+		WB.sign_label("教\n学\n楼", Vector3(east_x + 0.35, 10.6, cz - 6.0), 1.7, C_GOLD, PI / 2.0)
 		# 红色展板（朝东）：板体 + 金边 + 标题 + 白字行简化条纹
 		var board_z := cz + 5.5
 		WB.box(Vector3(east_x + 0.18, 8.2, board_z), Vector3(0.28, 7.5, 4.6), C_RED_DARK)
@@ -290,3 +301,38 @@ static func _teaching_buildings() -> void:
 		var south_z := cz + ds[k] * 0.5
 		WB.box(Vector3(60.0, 11.0, south_z + 0.28), Vector3(1.7, 10.0, 0.22), C_RED)
 		WB.sign_label("技\n能\n成\n才", Vector3(60.0, 11.0, south_z + 0.5), 1.15, Color.WHITE, 0.0)
+
+
+# ---------------------------------------------------------------- 实训楼与北排
+## 实训楼 1/2/3 中心 (-133,102/54/6)，西山墙 x=-169；与教学楼同风格镜像：
+## 西山墙竖排金字+编号圆牌、南立面红竖幅。宿舍/食堂/艺体/党校南立面顶部招牌字。
+static func _training_and_north() -> void:
+	var nums: Array[int] = [1, 2, 3]
+	var czs: Array[float] = [102.0, 54.0, 6.0]
+	var ds: Array[float] = [20.0, 22.0, 22.0]
+	for k in range(3):
+		var cz := czs[k]
+		var west_x := -169.0
+		WB.sphere(Vector3(west_x - 0.3, 15.6, cz - 6.0), Vector3(0.22, 1.9, 1.9), C_GOLD)
+		WB.sign_label(str(nums[k]), Vector3(west_x - 0.48, 15.6, cz - 6.0), 1.25, C_RED_DARK, -PI / 2.0)
+		WB.sign_label("实\n训\n楼", Vector3(west_x - 0.35, 10.6, cz - 6.0), 1.7, C_GOLD, -PI / 2.0)
+		var south_z := cz + ds[k] * 0.5
+		WB.box(Vector3(-155.0, 11.0, south_z + 0.28), Vector3(1.7, 10.0, 0.22), C_RED)
+		WB.sign_label("实\n训\n育\n人", Vector3(-155.0, 11.0, south_z + 0.5), 1.15, Color.WHITE, 0.0)
+	# 北排宿舍 + 食堂：南立面顶部蓝底白字招牌（与入口招牌带呼应）
+	var north: Array = [
+		["党校宿舍", -133.0, -124.0, 20.4], ["食堂", -46.0, -118.0, 12.0],
+		["女生宿舍", 33.0, -125.0, 20.4], ["男生宿舍", 98.0, -125.0, 20.4],
+		["职高宿舍", 168.0, -125.0, 20.4],
+	]
+	for row in north:
+		var nm: String = row[0]
+		var bx: float = row[1]
+		var fz: float = row[2]
+		var top_y: float = row[3]
+		WB.box(Vector3(bx, top_y - 0.9, fz + 0.3), Vector3(13.0, 1.7, 0.3), C_ROOF, false, 0, "roof")
+		WB.sign_label(nm, Vector3(bx, top_y - 0.9, fz + 0.52), 1.3, Color.WHITE, 0.0)
+	# 艺体楼 / 党校：南立面顶部招牌（大平顶女儿墙下）
+	for row2 in [["艺体楼", 33.0], ["党校", -133.0]]:
+		WB.box(Vector3(row2[1], 12.6, -31.7), Vector3(13.0, 1.9, 0.3), C_ROOF, false, 0, "roof")
+		WB.sign_label(row2[0], Vector3(row2[1], 12.6, -31.48), 1.45, Color.WHITE, 0.0)

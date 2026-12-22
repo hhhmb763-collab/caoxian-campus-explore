@@ -77,7 +77,9 @@ func _ready() -> void:
 	_setup_extras()
 	_setup_ui()
 	_apply_settings()
-	print("[M3] campus built: buildings=", Campus.buildings().size(),
+	LogCenter.context_provider = func() -> Dictionary:
+		return {"player_pos": str(_player.global_position), "quality_mode": _settings.quality_mode, "weather": _weather.current}
+	print("[M4] campus built: buildings=", Campus.buildings().size(),
 		" areas=", Campus.areas().size(), " npcs=", _npcs.size(),
 		" nodes=", get_tree().get_node_count())
 	_maybe_screenshot()
@@ -397,6 +399,10 @@ func _apply_settings() -> void:
 
 # ---------------------------------------------------------------- 每帧
 func _process(delta: float) -> void:
+	if _bike == null or _player == null:
+		return
+	# 模态面板打开时禁用游戏输入（审计修复接线）
+	_hud.set_input_enabled(not _panel.is_open() and not _map.is_open())
 	# 驾驶与飞行互斥
 	if _bike.driving and _player.flying:
 		_player.toggle_fly()
@@ -447,13 +453,25 @@ func _maybe_screenshot() -> void:
 			_hour = 21.5
 			_apply_time()
 			_flashlight.visible = true
+		"teaching":
+			_player.setup(Vector3(33, 0.4, 140), 0)
+		"dorm":
+			_player.setup(Vector3(33, 0.4, -105), 180)
+		"canteen":
+			_player.setup(Vector3(-46, 0.4, -100), 180)
+		"playground":
+			_player.setup(Vector3(82, 0.4, 47), 90)
+		"basketball":
+			_player.setup(Vector3(137, 0.4, -28), 180)
+		"training":
+			_player.setup(Vector3(-133, 0.4, 136), 0)
 		"overview":
 			_player.setup(Vector3(-50, 150, 300), 0)
 			_player.toggle_fly()
 	await get_tree().create_timer(1.6).timeout
 	var img := get_viewport().get_texture().get_image()
-	img.save_png("/tmp/campus_m3_" + mode + ".png")
-	print("[M3] screenshot saved: ", mode)
+	img.save_png("/tmp/campus_m4_" + mode + ".png")
+	print("[M4] screenshot saved: ", mode)
 	get_tree().quit()
 
 # ---------------------------------------------------------------- M3 功能包：昼夜/手电/路灯/视角校服/打卡/导航/拍照

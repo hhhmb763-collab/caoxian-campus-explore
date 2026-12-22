@@ -24,7 +24,6 @@ const MAX_HEIGHT := 220.0
 const PITCH_LIMIT := deg_to_rad(80.0)
 const MOUSE_SENSITIVITY := 0.0042 ## 弧度/像素
 const TOUCH_SENSITIVITY := 0.005
-const TOUCH_MOUSE_DEVICE := -2 ## 触摸模拟鼠标事件的 device 值（Godot 内部约定）
 
 var flying: bool = false
 var camera: Camera3D
@@ -108,6 +107,9 @@ func set_vertical(dir: float, pressed: bool) -> void:
 func _respawn() -> void:
 	global_position = _spawn_pos
 	velocity = Vector3.ZERO
+	# 传送/重生是瞬移：重置物理插值，避免一帧拉丝（官方 Node 文档建议）
+	if is_inside_tree():
+		reset_physics_interpolation()
 	_yaw = deg_to_rad(_spawn_yaw_deg)
 	_pitch = 0.0
 	_apply_rotation()
@@ -122,6 +124,17 @@ func _rotate_view(delta_px: Vector2, sensitivity: float) -> void:
 	_pitch = clampf(_pitch - delta_px.y * sensitivity, -PITCH_LIMIT, PITCH_LIMIT)
 	_apply_rotation()
 
+## 释放全部按住状态（模态打开/驾驶/失焦时由 HUD 或系统调用，防卡住）
+func release_input_state() -> void:
+	_look_touch = -1
+	_mouse_looking = false
+	_btn_up = false
+	_btn_down = false
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		release_input_state()
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key := event as InputEventKey
@@ -133,16 +146,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					press_jump()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.device == TOUCH_MOUSE_DEVICE:
+		if mb.device == InputEvent.DEVICE_ID_EMULATION:
 			return # 触摸模拟的鼠标事件交给触摸分支，避免重复转视角
 		if mb.button_index == MOUSE_BUTTON_LEFT and _look_touch == -1:
 			_mouse_looking = mb.pressed
 	elif event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
-		# 触摸转视角进行中时忽略鼠标移动：触摸模拟出的鼠标事件 device
-		# 不一定是 -2（实测可为 -1），靠此抑制避免与触摸拖动重复转视角
+		# 触摸模拟鼠标 device 恒为官方常量 DEVICE_ID_EMULATION(-1)，忽略之；
+		# 触摸转视角进行中时也忽略真实鼠标移动，避免重复转视角
 		if _mouse_looking and _look_touch == -1 \
-				and motion.device != TOUCH_MOUSE_DEVICE:
+				and motion.device != InputEvent.DEVICE_ID_EMULATION:
 			_rotate_view(motion.relative, MOUSE_SENSITIVITY)
 	elif event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
@@ -153,7 +166,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_look_touch = touch.index
 				_mouse_looking = false # 清掉触摸模拟鼠标刚置的状态
 		elif touch.index == _look_touch:
-			_look_touch = -1
+			_look_touch = -1 # 含 touch.canceled（pressed=false）：取消也释放
 	elif event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag
 		if drag.index == _look_touch:

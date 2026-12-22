@@ -10,20 +10,16 @@ extends Control
 var value: Vector2 = Vector2.ZERO
 
 const DEADZONE := 0.08 ## 死区：小于此幅度视为 0，之外重新映射到 0..1
-const TOUCH_MOUSE_DEVICE := -2 ## 触摸模拟鼠标事件的 device 值（Godot 内部约定）
 
 var _active_touch: int = -1 ## 正在拖动的触摸点 index，-1 表示无
 var _mouse_active: bool = false
+var _enabled: bool = true ## 模态（设置/地图）打开时由 HUD 关闭，见 set_enabled
 var _knob_offset: Vector2 = Vector2.ZERO ## 摇杆头相对中心的像素偏移（未加死区）
 
 func _init() -> void:
 	mouse_filter = MOUSE_FILTER_STOP
 	custom_minimum_size = Vector2(200, 200)
 
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_RESIZED:
-		_knob_offset = _clamp_offset(_knob_offset)
-		queue_redraw()
 
 ## 底盘半径（像素）
 func _base_radius() -> float:
@@ -59,48 +55,68 @@ func _release() -> void:
 	_mouse_active = false
 	_set_offset(Vector2.ZERO)
 
-func _input(event: InputEvent) -> void:
-	# 按下只认落在摇杆范围内的点；拖动与松手按 index 全程跟踪，
-	# 手指滑出摇杆范围也不会丢。按下时 set_input_as_handled，
-	# 保证玩家的转视角（_unhandled_input）不会同时响应。
+## 模态开关：禁用时立即回中并忽略后续输入（HUD.set_input_enabled 转发）。
+## 另外摇杆已改走 _gui_input：设置/地图的全屏遮罩在上层时，
+## 按下事件根本到不了摇杆，双保险。
+func set_enabled(enabled: bool) -> void:
+	_enabled = enabled
+	mouse_filter = MOUSE_FILTER_STOP if enabled else MOUSE_FILTER_IGNORE
+	if not enabled:
+		_release()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED:
+		_knob_offset = _clamp_offset(_knob_offset)
+		queue_redraw()
+	# 失焦/隐藏时释放，避免切后台回来摇杆卡在偏置位
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_release()
+	elif what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
+		_release()
+
+func _gui_input(event: InputEvent) -> void:
+	# 官方输入顺序 _input -> _gui_input -> _unhandled_input：
+	# 按下只在事件真正落到摇杆上（且未被上层模态遮罩挡住）时才开始跟踪；
+	# 拖动/抬起按 index 跟踪，手指滑出范围也继续（Viewport 会把
+	# 已按下控件的拖动/抬起继续投递到 _gui_input，4.4.1 实测）。
+	# 事件 position 已是本控件局部坐标。
+	if not _enabled:
+		return
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
 		if touch.pressed:
-			if _active_touch == -1 and not _mouse_active \
-					and get_global_rect().has_point(touch.position):
+			if _active_touch == -1 and not _mouse_active:
 				_active_touch = touch.index
-				_set_offset(_to_local(touch.position) - size * 0.5)
-				get_viewport().set_input_as_handled()
+				_set_offset(touch.position - size * 0.5)
+				accept_event()
 		elif touch.index == _active_touch:
-			_release()
+			_release() # 含 touch.canceled
+			accept_event()
 	elif event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag
 		if drag.index == _active_touch:
-			_set_offset(_to_local(drag.position) - size * 0.5)
-			get_viewport().set_input_as_handled()
+			_set_offset(drag.position - size * 0.5)
+			accept_event()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		# 触摸模拟出的鼠标事件忽略，避免与触摸事件重复处理
-		if mb.device == TOUCH_MOUSE_DEVICE:
+		if mb.device == InputEvent.DEVICE_ID_EMULATION:
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if mb.pressed:
-			if _active_touch == -1 and not _mouse_active \
-					and get_global_rect().has_point(mb.position):
+			if _active_touch == -1 and not _mouse_active:
 				_mouse_active = true
-				_set_offset(_to_local(mb.position) - size * 0.5)
-				get_viewport().set_input_as_handled()
+				_set_offset(mb.position - size * 0.5)
+				accept_event()
 		elif _mouse_active:
 			_release()
+			accept_event()
 	elif event is InputEventMouseMotion:
 		var motion := event as InputEventMouseMotion
-		if _mouse_active and motion.device != TOUCH_MOUSE_DEVICE:
-			_set_offset(_to_local(motion.position) - size * 0.5)
-
-## 视口坐标 -> 本控件局部坐标
-func _to_local(viewport_pos: Vector2) -> Vector2:
-	return get_global_transform().affine_inverse() * viewport_pos
+		if _mouse_active and motion.device != InputEvent.DEVICE_ID_EMULATION:
+			_set_offset(motion.position - size * 0.5)
+			accept_event()
 
 func _draw() -> void:
 	var center: Vector2 = size * 0.5

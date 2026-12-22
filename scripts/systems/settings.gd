@@ -8,11 +8,14 @@ extends RefCounted
 const FPS_TIERS := [30, 45, 60, 90, 120]
 const QUALITY_NAMES := ["低", "中", "高", "自动", "自定义"]
 const SAVE_PATH := "user://settings.cfg"
-# 预设参数表：[渲染缩放, 阴影0关1低2高, 路人数, 抗锯齿0关1FXAA2MSAA2x3MSAA4x, 可视距离m, 树木密度, 贴图0低1中2高]
+const SETTINGS_VERSION := 2 # v2: aa_mode 去 FXAA 档（0关/1MSAA2x/2MSAA4x）
+# 预设参数表：[渲染缩放, 阴影0关1低2高, 路人数, 抗锯齿0关1MSAA2x2MSAA4x, 可视距离m, 树木密度, 贴图0低1中2高]
+# FXAA 在 Compatibility 渲染器下官方不支持（安卓空操作），已移除该档；
+# 旧存档 aa_mode 按 0->0/1(FXAA)->1(MSAA2x)/2->1/3->2 迁移，见 load_settings。
 const PRESETS := [
 	[0.6, 0, 12, 0, 260.0, 0.5, 0],
-	[0.8, 1, 25, 1, 420.0, 0.8, 1],
-	[1.0, 2, 40, 2, 600.0, 1.0, 2],
+	[0.8, 1, 25, 1, 420.0, 0.8, 1], # 中档抗锯齿 MSAA 2x
+	[1.0, 2, 40, 2, 600.0, 1.0, 2], # 高档 MSAA 4x
 ]
 
 var fps: int = 60
@@ -41,6 +44,9 @@ func load_settings() -> void:
 		shadow_level = clampi(int(cfg.get_value("quality", "shadow_level", 1)), 0, 2)
 		npc_cap = clampi(int(cfg.get_value("quality", "npc_cap", 25)), 0, 60)
 		aa_mode = clampi(int(cfg.get_value("quality", "aa_mode", 1)), 0, 3)
+		if int(cfg.get_value("display", "settings_version", 1)) < SETTINGS_VERSION:
+			# 旧编码 0关/1FXAA/2MSAA2x/3MSAA4x -> 新编码 0关/1MSAA2x/2MSAA4x
+			aa_mode = [0, 1, 1, 2][aa_mode]
 		view_distance = clampf(float(cfg.get_value("quality", "view_distance", 420.0)), 150.0, 600.0)
 		tree_density_val = clampf(float(cfg.get_value("quality", "tree_density", 0.8)), 0.0, 1.0)
 		texture_quality = clampi(int(cfg.get_value("quality", "texture_quality", 1)), 0, 2)
@@ -51,6 +57,7 @@ func load_settings() -> void:
 
 func save_settings() -> void:
 	var cfg := ConfigFile.new()
+	cfg.set_value("display", "settings_version", SETTINGS_VERSION)
 	cfg.set_value("display", "fps", fps)
 	cfg.set_value("display", "quality_mode", quality_mode)
 	cfg.set_value("display", "perf_overlay", perf_overlay)
@@ -117,7 +124,7 @@ func set_custom_param(key: String, value: Variant, viewport: Viewport) -> void:
 		"npc_cap":
 			npc_cap = clampi(int(value), 0, 60)
 		"aa_mode":
-			aa_mode = clampi(int(value), 0, 3)
+			aa_mode = clampi(int(value), 0, 2)
 		"view_distance":
 			view_distance = clampf(float(value), 150.0, 600.0)
 		"tree_density":
@@ -135,10 +142,10 @@ func apply(viewport: Viewport) -> void:
 	Engine.physics_ticks_per_second = 60
 	if viewport != null:
 		viewport.scaling_3d_scale = render_scale
-		viewport.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_DISABLED,
-			Viewport.MSAA_2X, Viewport.MSAA_4X][aa_mode]
-		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if aa_mode == 1 \
-			else Viewport.SCREEN_SPACE_AA_DISABLED
+		viewport.msaa_3d = [Viewport.MSAA_DISABLED,
+			Viewport.MSAA_2X, Viewport.MSAA_4X][clampi(aa_mode, 0, 2)]
+		# Compatibility 不支持 FXAA，恒关 screen_space_aa 防旧值残留
+		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 		# 贴图质量运行时以 mipmap bias 实现（低=+1 更省显存带宽，高=-0.5 更锐利），无需重启
 		viewport.texture_mipmap_bias = [1.0, 0.0, -0.5][texture_quality]
 
@@ -158,8 +165,13 @@ func visibility_range() -> float:
 	return view_distance
 
 ## 屏幕刷新率提示：120 档仅在 120Hz 屏 + 高性能芯片上有意义，且发热耗电更高。
+## Swappy：安卓默认 swappy_mode=auto 会自行降帧（如 60Hz 屏跑不满时降到
+## 30），45/90 档未必按档跑；严格 honor max_fps 需在 project.godot 设
+## display/window/frame_pacing/android/swappy_mode=0（pipeline_forced_on，
+## 协调者改工程设置），在此之前 UI 注明实际帧率可能低于档位。
 static func refresh_rate_hint() -> String:
 	var rate := DisplayServer.screen_get_refresh_rate()
+	var swappy_note := "；安卓帧节奏(Swappy)可能自动降档，实际帧率可能低于所选档位"
 	if rate < 20.0 or rate > 360.0: # 无头/虚拟显示可能返回异常值
-		return "屏幕刷新率未知；90/120 档需高刷屏才有效，且更发热耗电"
-	return "屏幕刷新率约 %dHz；帧率档位超过刷新率无额外效果，90/120 档更发热耗电" % int(round(rate))
+		return "屏幕刷新率未知；90/120 档需高刷屏才有效，且更发热耗电" + swappy_note
+	return "屏幕刷新率约 %dHz；帧率档位超过刷新率无额外效果，90/120 档更发热耗电%s" % [int(round(rate)), swappy_note]

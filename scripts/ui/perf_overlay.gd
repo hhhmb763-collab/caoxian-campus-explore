@@ -2,7 +2,7 @@ class_name PerfOverlay
 extends CanvasLayer
 ## FPS 性能悬浮窗：默认关，F3 或设置开关切换，状态持久化（GameSettings.perf_overlay）。
 ## 显示 FPS/平均帧时间/1% low、帧率档位、画质档位、渲染缩放、draw calls、节点数、
-## 内存/显存、GPU 名称、玩家坐标。0.5s 刷新一次，半透明小窗放右上角不挡摇杆。
+## 纹理/缓冲显存、GPU 名称、玩家坐标（MEMORY_STATIC 在 release 恒 0 不用）。0.5s 刷新一次，半透明小窗放右上角不挡摇杆。
 
 var _label: Label
 var _player: Node3D
@@ -72,14 +72,14 @@ func _process(delta: float) -> void:
 	var quality := _settings.quality_label() if _settings != null else "-"
 	var scale := get_viewport().scaling_3d_scale
 	var pos := _player.global_position if _player != null else Vector3.ZERO
-	_label.text = "FPS %d  帧时间 %.1fms  1%%low %.0ffps\n档位 %d帧 / 画质%s / 缩放%.2f\nDrawCalls %d  对象 %d  节点 %d\n内存 %.0fMB  显存 %.0fMB\nGPU %s\n坐标 (%.0f, %.0f, %.0f)" % [
+	_label.text = "FPS %d  帧时间 %.1fms  1%%low %.0ffps\n档位 %d帧 / 画质%s / 缩放%.2f\nDrawCalls %d  对象 %d  节点 %d\n纹理显存 %.0fMB  缓冲显存 %.0fMB\nGPU %s\n坐标 (%.0f, %.0f, %.0f)" % [
 		Engine.get_frames_per_second(), avg, 1000.0 / maxf(low_ms, 0.01),
 		fps_tier, quality, scale,
 		int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 		int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
 		get_tree().get_node_count(),
-		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
-		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_BUFFER_MEM_USED) / 1048576.0,
 		RenderingServer.get_video_adapter_name(),
 		pos.x, pos.y, pos.z,
 	]

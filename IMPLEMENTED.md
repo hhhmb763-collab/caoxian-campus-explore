@@ -12,7 +12,7 @@
 | 路人 NPC | 40 人上限、红白/蓝黑校服、广场/主干道/操场巡逻、摆臂步态，数量随画质 | `scripts/systems/npc.gd`、`main.gd` | 已验证生成运行 |
 | 公开仓库/云端构建 | 仓库已公开；CI 工作流预研完成未入库 | `docs/ci-notes.md`、`export_presets.cfg` | **未实现出包（M5）** |
 | 转 UE4 预留 | 引擎无关 JSON 数据表 + README 换算说明 | `data/campus.json`、README | 已实现 |
-| 骁龙/天玑+安卓12~17 | Compatibility GLES3、arm64、minSdk31/target36、ETC2、16KB 对齐 CI 校验（须 Godot ≥4.5 模板） | `docs/compatibility.md` | 选型已落实；**出包验证未做（M5）** |
+| 骁龙/天玑+安卓12~17 | Compatibility GLES3、arm64、minSdk31/target35（审计修正：此前 target36 串版；非 Gradle 时 min/target 不生效，M5 切 Gradle 落地）、ETC2、16KB 对齐 CI 校验（须 Godot 4.5.1 模板+Gradle） | `docs/compatibility.md` | 选型已落实；**出包验证未做（M5）** |
 | 帧率五档 | 30/45/60/90/120，默认 60，刷新率提示，持久化 | `settings.gd`、`settings_panel.gd` | 已验证 UI；真机帧率未验证 |
 | FPS 悬浮窗 | FPS/帧时间/1%low/档位/draw calls/节点/内存显存/GPU/坐标，默认关，F3/设置开关 | `perf_overlay.gd` | 已验证 |
 | 画质+自定义 | 低/中/高/自动/自定义；缩放/阴影/路人数/AA/可视距离/树木密度/贴图逐项，即时生效持久化 | `settings.gd`、`settings_panel.gd`、`main.gd` | 已验证 UI 与应用逻辑 |
@@ -26,13 +26,16 @@
 | 视角/校服 | 默认第三人称（SpringArm 防穿墙、室内拉近），按钮切第一人称，持久化；校服红白/蓝黑切换 | `main.gd`、`settings.gd` | 已验证截图 |
 | 校园打卡 | 10 个打卡点靠近自动打卡，进度存 `user://checkins.cfg` | `main.gd` | 已验证逻辑 |
 | NPC 随机互动 | 每局随机 20~30% 可互动（头顶「!」），靠近「对话」按钮，台词池结合天气/地点，停下转身面对玩家，60 秒冷却 | `data/dialogue.json`、`npc.gd`、`main.gd` | 已验证生成（9/40 等）；对话交互真机未验证 |
-| 官方文档审计 | 审计 Agent 查 docs.godotengine.org 对照代码，报告 `DOCS_AUDIT.md`（仓库外） | — | **进行中，报告出来后逐条修复并记录于此** |
+| 官方文档审计 | 本地文档库 godot-docs（4.4/4.5）对照审计，错误13/风险10/优化7；已修：触屏 device 常量、摇杆模态隔离、游戏按钮多点、电车胶囊/生成/隐形碰撞/物理排队、FXAA 改 MSAA 三档、性能窗显存、雷雨雨量、模态接线、Swappy 严格帧率 | 各模块文件 | 已验证 headless+功能测试；真机多点待测 |
+| 精细化全校推广 | 洞口窗网格（各楼 bay 区分）、坡屋顶封檐、阳台、招牌编号牌、篮球场红绿重写、看台壁画、场地道具；节点 5410、draw≈71 | `campus.gd`、`wb.gd`、`landmarks.gd` | 已验证截图组 docs/m4_*.png |
+| Kenney 家具/角色 | 课桌椅/上下铺/食堂桌椅 GLB 按栋 MultiMesh+碰撞；Mini Characters 男女换校服+walk/idle 动画（大头 Q 版，USE_MODEL 可回退） | `interior.gd`、`npc.gd`、`assets/models/`、`LICENSES.md` | 已验证导入运行；真机性能/比例观感待用户定夺 |
+| 日志上传 | 官方 SDK 审查后重写队列化上报（批量/退避/去重/离线补传），Autoload，密钥 Secrets 注入本地无密钥禁用，设置开关+手动反馈，4.5+ Logger 自动捕获/4.4 降级 | `scripts/systems/log_center.gd`、`settings_panel.gd` | 已验证无密钥禁用+假服务器批量/离线；**真实上报待 CI 注入** |
+| 规范化 | AGENTS.md 第 8 节规范化章节 | `AGENTS.md` | 已实现 |
 
 | 精细化还原样板（校门→广场→主楼） | 程序化噪声+格纹纹理三平面映射、配色去饱和、光照/雾/饱和度校准、玻璃反光、窗带横档窗台、空调外机、接触阴影裙边、入口玻璃门、人行道斑马线宣传栏长椅垃圾桶、地标（主楼顶红字校徽/校门塔楼石碑/看台五环/广场旗杆）、Kenney 树木叶色校准 | `scripts/world/wb.gd`、`campus.gd`、`landmarks.gd`、`main.gd` | 已验证截图 `docs/m4_sample.png`；全校推广与对照航拍迭代进行中 |
 | 目录重构 | scenes/scripts 分层/data/assets/docs，git mv 保历史，根目录只留核心文件 | 全仓库 | 已验证 headless import+运行 |
 
 ## 未实现 / 下期
 
-- M4 细节：校门塔楼竖字+红石碑、操场看台五环墙、主楼顶红字、更多路灯/道具模型
-- M5：云端构建 APK（Godot ≥4.5 模板、minSdk31 落地、16KB 校验、签名 Secrets）、Release 发布
+- M5：云端构建 APK（Godot 4.5.1+Gradle、minSdk31/target35 落地、16KB 校验断言、LOG_CENTER_KEY 注入 log_config.cfg 并确认入包、INTERNET 权限核对、签名 Secrets）、Release 发布
 - 路线图：跑圈计时、投篮小游戏、上下课铃声与作息表、季节切换、主楼电梯与天台、拍照存相册

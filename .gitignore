@@ -4,3 +4,4 @@ build/
 *.aab
 *.keystore
 .tools/
+log_config.cfg
