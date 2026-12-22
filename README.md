@@ -42,10 +42,13 @@ scripts/main.gd       环境光照 + 相机（M3 起为玩家控制）
 
 ## 系统 / 处理器适配
 
-- **目标设备**：一加 Ace 5（PKG110，Android 17，arm64）为真机基准；同时兼容中低端安卓手机。
+- **目标设备**：一加 Ace 5（PKG110，Android 17，arm64）为真机基准；适配范围为**骁龙 + 天玑芯片、Android 12~17**。
 - **CPU 架构**：APK 只构建 **arm64-v8a**（现代手机主流，包体小、性能好）；默认不加 arm32（armeabi-v7a），如后续需要兼容老设备再评估开启。
 - **渲染器**：Godot **Compatibility（OpenGL ES 3.0）**，保证中低端 GPU 兼容，不走 Vulkan-only 路线。
-- **系统版本下限**：minSdk 按 Godot 4.4 安卓导出模板默认下限（约 Android 7 / API 24，以模板实际值为准，M5 构建时核实记录）；targetSdk 随模板。
+- **系统版本**：**minSdk = 31（Android 12）**，覆盖 Android 12~17；targetSdk 取所用 Godot 稳定版导出模板支持的最高值，M5 构建时以 aapt2 输出如实记录。
+- **GPU 兼容**：Compatibility 渲染器基于 OpenGL ES 3.0，Godot 官方文档确认 Adreno 306 / Mali-T628 起支持，覆盖骁龙 Adreno 与天玑 Mali/Immortalis。
+- **16KB page size**：CI 构建后校验 APK 原生库 16KB 对齐（Android 官方要求，NDK r28+ 默认对齐）；选 Godot 版本时优先选导出模板已支持 16KB 的版本。
+- **纹理压缩**：ETC2/ASTC（工程已开启 `import_etc2_astc`）。
 - **性能分档**（M3/M4 落地，设置里可调，默认中档）：
   - 低：渲染缩放 0.7、关阴影、NPC 数量减半
   - 中：渲染缩放 0.85、阴影开（单级联）、NPC 标准数量
