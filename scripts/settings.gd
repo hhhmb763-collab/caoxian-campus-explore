@@ -12,12 +12,14 @@ const SAVE_PATH := "user://settings.cfg"
 
 var fps: int = 60
 var quality: int = 1 # 0低 1中 2高
+var perf_overlay: bool = false # FPS 性能悬浮窗，默认关
 
 func load_settings() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(SAVE_PATH) == OK:
 		fps = int(cfg.get_value("display", "fps", 60))
 		quality = clampi(int(cfg.get_value("display", "quality", 1)), 0, 2)
+		perf_overlay = bool(cfg.get_value("display", "perf_overlay", false))
 	if not FPS_TIERS.has(fps):
 		fps = 60
 
@@ -25,6 +27,7 @@ func save_settings() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("display", "fps", fps)
 	cfg.set_value("display", "quality", quality)
+	cfg.set_value("display", "perf_overlay", perf_overlay)
 	cfg.save(SAVE_PATH)
 
 func set_fps(value: int) -> void:

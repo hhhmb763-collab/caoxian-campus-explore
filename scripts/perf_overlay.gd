@@ -1,0 +1,85 @@
+class_name PerfOverlay
+extends CanvasLayer
+## FPS 性能悬浮窗：默认关，F3 或设置开关切换，状态持久化（GameSettings.perf_overlay）。
+## 显示 FPS/平均帧时间/1% low、帧率档位、画质档位、渲染缩放、draw calls、节点数、
+## 内存/显存、GPU 名称、玩家坐标。0.5s 刷新一次，半透明小窗放右上角不挡摇杆。
+
+var _label: Label
+var _player: Node3D
+var _settings: GameSettings
+var _accum := 0.0
+var _frame_ms: Array[float] = []
+
+func _ready() -> void:
+	layer = 10
+	var panel := PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	panel.position = Vector2(-308, 12)
+	panel.size = Vector2(296, 0)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0, 0, 0, 0.45)
+	style.corner_radius_top_left = 10
+	style.corner_radius_top_right = 10
+	style.corner_radius_bottom_left = 10
+	style.corner_radius_bottom_right = 10
+	style.content_margin_left = 12
+	style.content_margin_right = 12
+	style.content_margin_top = 8
+	style.content_margin_bottom = 8
+	panel.add_theme_stylebox_override("panel", style)
+	add_child(panel)
+	_label = Label.new()
+	_label.add_theme_font_override("font", WB.system_font())
+	_label.add_theme_font_size_override("font_size", 15)
+	_label.add_theme_color_override("font_color", Color(0.85, 1.0, 0.85))
+	panel.add_child(_label)
+	visible = false
+
+func bind(player: Node3D, settings: GameSettings) -> void:
+	_player = player
+	_settings = settings
+	visible = settings.perf_overlay
+
+func toggle() -> void:
+	visible = not visible
+	if _settings != null:
+		_settings.perf_overlay = visible
+		_settings.save_settings()
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_F3:
+		toggle()
+
+func _process(delta: float) -> void:
+	if not visible:
+		return
+	_frame_ms.append(delta * 1000.0)
+	if _frame_ms.size() > 300:
+		_frame_ms.pop_front()
+	_accum += delta
+	if _accum < 0.5:
+		return
+	_accum = 0.0
+	var avg := 0.0
+	for v in _frame_ms:
+		avg += v
+	avg = avg / maxf(1.0, float(_frame_ms.size()))
+	var sorted := _frame_ms.duplicate()
+	sorted.sort()
+	var low_idx := clampi(int(sorted.size() * 0.99), 0, maxi(0, sorted.size() - 1))
+	var low_ms: float = sorted[low_idx] if not sorted.is_empty() else 0.0
+	var fps_tier := _settings.fps if _settings != null else Engine.max_fps
+	var quality := GameSettings.QUALITY_NAMES[_settings.quality] if _settings != null else "-"
+	var scale := get_viewport().scaling_3d_scale
+	var pos := _player.global_position if _player != null else Vector3.ZERO
+	_label.text = "FPS %d  帧时间 %.1fms  1%%low %.0ffps\n档位 %d帧 / 画质%s / 缩放%.2f\nDrawCalls %d  对象 %d  节点 %d\n内存 %.0fMB  显存 %.0fMB\nGPU %s\n坐标 (%.0f, %.0f, %.0f)" % [
+		Engine.get_frames_per_second(), avg, 1000.0 / maxf(low_ms, 0.01),
+		fps_tier, quality, scale,
+		int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
+		int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
+		get_tree().get_node_count(),
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0,
+		RenderingServer.get_video_adapter_name(),
+		pos.x, pos.y, pos.z,
+	]
