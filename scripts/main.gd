@@ -70,7 +70,7 @@ func _setup_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	var label := Label.new()
-	label.text = "曹县高级技工学校 · 校园探索 M2 骨架（数据驱动生成，430×330m 真实比例）"
+	label.text = "曹县高级技工学校 · 校园探索 M2 骨架（数据驱动生成，427×326m 真实比例）"
 	label.add_theme_font_override("font", WB.system_font())
 	label.add_theme_font_size_override("font_size", 22)
 	label.add_theme_color_override("font_color", Color.WHITE)
