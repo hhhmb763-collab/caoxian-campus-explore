@@ -357,3 +357,7 @@
 ### 未验证（须 CI/真机，勿宣称已测）
 
 双变体 CI 实跑与双包实际渲染方法、FileProvider 真机调起安装器、双包互覆盖数据保留、Ace 5 高画质默认高档 60 帧与发热、标准版低端机默认高档帧率、Mobile 驱动兼容（天玑/老骁龙 Vulkan 花屏回退）、探针刷新掉帧幅度、玻璃/湿地面/夜景 Glow 双变体同机位观感。
+
+### 构建阻断（v0.2.0 首构建实测）
+
+- **CR-86 PBR 贴图 VRAM 压缩导入挂起**：v0.2.0 新增 9 张 PBR 贴图 `.import` 为 `compress/mode=2`（VRAM 压缩，ETC2/ASTC+S3TC 双格式），CI headless `--import` 在 `asphalt_detail.png`（47%）挂起至 job 60 分钟超时被取消（run 51109389375/51109379906，用户批准取消）；本地 Godot 4.4.1 全量 import 180 秒亦未完成且 CPU 近乎空转。根因是 VRAM 纹理编码在 headless 导入路径挂起/极慢，非缓存失效（导入缓存 restore-key 正常命中）。修复见 code-review-fixed.md CR-86。

@@ -142,9 +142,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .godot/imported
-          key: godot-import-${{ env.GODOT_VERSION }}-${{ hashFiles('assets/**', 'icon.svg') }}
+          # v2：v0.2.0 新增 PBR 贴图曾用 VRAM 压缩（compress/mode=2）导致
+          # headless import 在 ETC2/ASTC 编码挂起（CI 卡 60 分钟、本地
+          # 180 秒未完成）；贴图已改无损导入，缓存 key 升 v2 且
+          # restore-keys 不再回退旧 v1 缓存，避免旧 VRAM ctex 污染。
+          key: godot-import-v2-${{ env.GODOT_VERSION }}-${{ hashFiles('assets/**', 'icon.svg') }}
           restore-keys: |
-            godot-import-${{ env.GODOT_VERSION }}-
+            godot-import-v2-${{ env.GODOT_VERSION }}-
 
       - name: Prepare keystore and log config
         shell: bash
@@ -174,6 +178,8 @@ jobs:
           echo "keystore 与 log_config.cfg 已准备"
 
       - name: Import project and write editor settings
+        # 正常 import 约十几秒；10 分钟超时防导入挂起无限卡构建（CR-86）
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
@@ -347,7 +353,7 @@ jobs:
             local list="/tmp/apk-list-${label}.txt" sodir="/tmp/apk-so-${label}"
             unzip -l "$apk" > "$list"
             grep -q "log_config.cfg" "$list" || { echo "::error::${label} log_config.cfg 未入包"; return 1; }
-            if grep -qE "docs/m[0-9]_.*\.png" "$list"; then
+            if grep -qE "docs/.*\.png" "$list"; then
               echo "::error::${label} docs 截图被打入 APK"; return 1
             fi
             rm -rf "$sodir" && mkdir -p "$sodir"

@@ -60,3 +60,4 @@
 - CR-75 FXAA 叠加：高/中档仅 aa_mode=0 时开 FXAA。
 - 书包 Q 版固定：真实比例建模+BoneAttachment3D 绑 spine_03+弹簧次级晃动，行走位移实测非零（docs/hq_backpack.png），真机待测。
 - 脚陷地面：模型抬升 0.052m+疾跑附加，NPC 同步，鞋底量测 ±5mm（docs/hq_feet.png），真机待测。
+- CR-86 导入挂起：9 张 PBR 贴图改无损导入（compress/mode=0，与人物贴图一致，512²/256² 包体增量可控）；`docs/.gdignore` 使截图不再参与导入；导入缓存 key 升 v2 不回退旧 VRAM 缓存；Import 步骤加 10 分钟超时。验证：本地副本全量 import 12.4 秒完成（修复前 180 秒超时）；CI 双变体构建结果见 Release。
