@@ -59,10 +59,15 @@ static func build(parent: Node3D) -> void:
 	_outside()
 	WB.finalize()
 
+static func _campus_size() -> Vector2:
+	var sz: Array = data().get("meta", {}).get("campus_size", [427, 326])
+	return Vector2(_f(sz[0]), _f(sz[1]))
+
 static func _ground() -> void:
-	# 校园基底：草地 + 整体铺装
-	slab(0, 0, 430, 330, 0.0, col("grass_dark"), true, 0.4)
-	slab(0, 0, 424, 324, 0.06, Color.html("#b3aea0"), false, 0.12)
+	# 校园基底：草地 + 整体铺装（427x326m 量算尺寸）
+	var sz := _campus_size()
+	slab(0, 0, sz.x, sz.y, 0.0, col("grass_dark"), true, 0.4)
+	slab(0, 0, sz.x - 6, sz.y - 6, 0.06, Color.html("#b3aea0"), false, 0.12)
 
 static func _road(r: Dictionary) -> void:
 	var x := _f(r["x"])
@@ -89,8 +94,8 @@ static func _plaza(a: Dictionary) -> void:
 	var d := _f(a["d"])
 	slab(x, z, w, d, 0.18, col("plaza"))
 	# 两侧绿化带
-	slab(x - w * 0.5 + 7, z, 12, d - 8, 0.24, col("grass"))
-	slab(x + w * 0.5 - 7, z, 12, d - 8, 0.24, col("grass"))
+	slab(x - w * 0.5 + 4.5, z, 8, d - 8, 0.24, col("grass"))
+	slab(x + w * 0.5 - 4.5, z, 8, d - 8, 0.24, col("grass"))
 	# 中央轴线
 	slab(x, z, 14, d, 0.21, Color.html("#cfc8b4"))
 	# 菱形拼花（简化为斜线网格）
@@ -173,8 +178,8 @@ static func _basketball(a: Dictionary) -> void:
 	# 3x3 块球场，红绿配色
 	for ix in range(3):
 		for iz in range(3):
-			var cx := x - w * 0.5 + 15.5 + ix * 30.5
-			var cz := z - d * 0.5 + 9.5 + iz * 18.5
+			var cx := x - w * 0.5 + 14.0 + ix * ((w - 28.0) * 0.5)
+			var cz := z - d * 0.5 + 7.5 + iz * ((d - 15.0) * 0.5)
 			var c := col("court_red") if (ix + iz) % 2 == 0 else col("court_green")
 			slab(cx, cz, 28, 15, 0.24, c, false, 0.1)
 			WB.box(Vector3(cx, 0.28, cz), Vector3(0.25, 0.04, 15), col("white"))
@@ -283,22 +288,24 @@ static func _building(b: Dictionary) -> void:
 	WB.sign_label(str(b["name"]), Vector3(cx, 5.2, fz + s * 0.45), 1.5, col("roof"), 0.0 if door_south else PI)
 
 static func _perimeter() -> void:
-	# 围墙 430x330，南侧校门留 30m 口
+	# 围墙 427x326，南侧校门留口
+	var sz := _campus_size()
+	var hx := sz.x * 0.5
+	var hz := sz.y * 0.5
 	var wall_c := Color.html("#a9a294")
-	WB.box(Vector3(0, 1.1, -165), Vector3(430, 2.2, 0.5), wall_c, true)
-	WB.box(Vector3(-215, 1.1, 0), Vector3(0.5, 2.2, 330), wall_c, true)
-	WB.box(Vector3(215, 1.1, 0), Vector3(0.5, 2.2, 330), wall_c, true)
+	WB.box(Vector3(0, 1.1, -hz), Vector3(sz.x, 2.2, 0.5), wall_c, true)
+	WB.box(Vector3(-hx, 1.1, 0), Vector3(0.5, 2.2, sz.y), wall_c, true)
+	WB.box(Vector3(hx, 1.1, 0), Vector3(0.5, 2.2, sz.y), wall_c, true)
 	var gate: Dictionary = data().get("gate", {})
-	var gx := _f(gate.get("x", -55))
-	var gw := _f(gate.get("width", 30))
-	var left_w := (gx - gw * 0.5) - (-215)
-	var right_w := 215 - (gx + gw * 0.5)
-	WB.box(Vector3(-215 + left_w * 0.5, 1.1, 165), Vector3(left_w, 2.2, 0.5), wall_c, true)
-	WB.box(Vector3(215 - right_w * 0.5, 1.1, 165), Vector3(right_w, 2.2, 0.5), wall_c, true)
-	# 墙柱
-	for i in range(0, 431, 15):
-		WB.box(Vector3(-215 + i, 1.35, -165), Vector3(0.8, 2.7, 0.8), wall_c)
-		WB.box(Vector3(-215 + i, 1.35, 165), Vector3(0.8, 2.7, 0.8), wall_c)
+	var gx := _f(gate.get("x", -50))
+	var gw := _f(gate.get("width", 26))
+	var left_w := (gx - gw * 0.5) - (-hx)
+	var right_w := hx - (gx + gw * 0.5)
+	WB.box(Vector3(-hx + left_w * 0.5, 1.1, hz), Vector3(left_w, 2.2, 0.5), wall_c, true)
+	WB.box(Vector3(hx - right_w * 0.5, 1.1, hz), Vector3(right_w, 2.2, 0.5), wall_c, true)
+	for i in range(0, int(sz.x) + 1, 15):
+		WB.box(Vector3(-hx + i, 1.35, -hz), Vector3(0.8, 2.7, 0.8), wall_c)
+		WB.box(Vector3(-hx + i, 1.35, hz), Vector3(0.8, 2.7, 0.8), wall_c)
 
 static func _gate_base() -> void:
 	# M2 先放校门基座与名称牌，门楼塔/石碑细节 M4 做

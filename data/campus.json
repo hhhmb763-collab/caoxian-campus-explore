@@ -1,192 +1,192 @@
 {
   "areas": [
     {
-      "d": 115,
-      "kind": "plaza",
       "name": "中央广场",
-      "w": 85,
-      "x": -55,
-      "z": 65
+      "kind": "plaza",
+      "x": -46,
+      "z": 58,
+      "w": 57,
+      "d": 89
     },
     {
-      "d": 38,
-      "kind": "parking",
       "name": "停车场",
-      "w": 85,
-      "x": -55,
-      "z": -82
+      "kind": "parking",
+      "x": -46,
+      "z": -58,
+      "w": 63,
+      "d": 48
     },
     {
-      "d": 177,
-      "kind": "track",
       "name": "400m操场",
+      "kind": "track",
+      "x": 129,
+      "z": 47,
       "w": 92,
-      "x": 158,
-      "z": 25
+      "d": 171
     },
     {
-      "d": 56,
-      "kind": "basketball",
       "name": "篮球场",
-      "w": 92,
-      "x": 158,
-      "z": -120
+      "kind": "basketball",
+      "x": 137,
+      "z": -69,
+      "w": 109,
+      "d": 63
     }
   ],
   "buildings": [
     {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.4,
-      "floors": 6,
-      "name": "职高宿舍",
-      "type": "dorm",
-      "w": 68,
-      "x": -172,
-      "z": -140
-    },
-    {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.4,
-      "floors": 6,
-      "name": "男生宿舍",
-      "type": "dorm",
-      "w": 64,
-      "x": -98,
-      "z": -140
-    },
-    {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.4,
-      "floors": 6,
-      "name": "女生宿舍",
-      "type": "dorm",
-      "w": 64,
-      "x": -28,
-      "z": -140
-    },
-    {
-      "d": 24,
-      "door": "south",
-      "floor_height": 4.2,
-      "floors": 3,
-      "name": "食堂",
-      "type": "canteen",
-      "w": 72,
-      "x": 48,
-      "z": -140
-    },
-    {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.4,
-      "floors": 6,
       "name": "党校宿舍",
-      "type": "dorm",
+      "x": -133,
+      "z": -136,
       "w": 72,
-      "x": 140,
-      "z": -140
+      "d": 24,
+      "floors": 6,
+      "floor_height": 3.4,
+      "type": "dorm",
+      "door": "south"
     },
     {
-      "d": 38,
-      "door": "south",
-      "floor_height": 4.2,
-      "floors": 3,
-      "name": "党校",
-      "type": "hall",
-      "w": 75,
-      "x": -160,
-      "z": -82
-    },
-    {
-      "d": 38,
-      "door": "south",
-      "floor_height": 4.2,
-      "floors": 3,
-      "name": "艺体楼",
-      "type": "hall",
-      "w": 75,
-      "x": 55,
-      "z": -82
-    },
-    {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.6,
-      "floors": 5,
-      "name": "实训楼3",
-      "type": "training",
-      "w": 75,
-      "x": -160,
-      "z": -25
-    },
-    {
+      "name": "食堂",
+      "x": -46,
+      "z": -132,
+      "w": 76,
       "d": 28,
-      "door": "south",
+      "floors": 3,
+      "floor_height": 4.0,
+      "type": "canteen",
+      "door": "south"
+    },
+    {
+      "name": "女生宿舍",
+      "x": 33,
+      "z": -136,
+      "w": 70,
+      "d": 22,
+      "floors": 6,
+      "floor_height": 3.4,
+      "type": "dorm",
+      "door": "south"
+    },
+    {
+      "name": "男生宿舍",
+      "x": 98,
+      "z": -136,
+      "w": 65,
+      "d": 22,
+      "floors": 6,
+      "floor_height": 3.4,
+      "type": "dorm",
+      "door": "south"
+    },
+    {
+      "name": "职高宿舍",
+      "x": 168,
+      "z": -136,
+      "w": 70,
+      "d": 22,
+      "floors": 6,
+      "floor_height": 3.4,
+      "type": "dorm",
+      "door": "south"
+    },
+    {
+      "name": "党校",
+      "x": -133,
+      "z": -58,
+      "w": 63,
+      "d": 52,
+      "floors": 3,
+      "floor_height": 4.5,
+      "type": "hall",
+      "door": "south"
+    },
+    {
+      "name": "艺体楼",
+      "x": 33,
+      "z": -58,
+      "w": 63,
+      "d": 52,
+      "floors": 3,
+      "floor_height": 4.5,
+      "type": "hall",
+      "door": "south"
+    },
+    {
+      "name": "实训楼3",
+      "x": -133,
+      "z": 6,
+      "w": 72,
+      "d": 22,
+      "floors": 5,
       "floor_height": 3.6,
-      "floors": 8,
+      "type": "training",
+      "door": "south"
+    },
+    {
       "name": "主楼",
+      "x": -46,
+      "z": -2,
+      "w": 59,
+      "d": 41,
+      "floors": 8,
+      "floor_height": 3.9,
       "type": "main",
-      "w": 62,
-      "x": -55,
-      "z": -25
+      "door": "south"
     },
     {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.6,
-      "floors": 5,
       "name": "教学楼3",
+      "x": 33,
+      "z": 6,
+      "w": 76,
+      "d": 22,
+      "floors": 5,
+      "floor_height": 3.6,
       "type": "teaching",
-      "w": 75,
-      "x": 55,
-      "z": -25
+      "door": "south"
     },
     {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.6,
-      "floors": 5,
       "name": "实训楼2",
+      "x": -133,
+      "z": 54,
+      "w": 72,
+      "d": 22,
+      "floors": 5,
+      "floor_height": 3.6,
       "type": "training",
-      "w": 75,
-      "x": -160,
-      "z": 35
+      "door": "south"
     },
     {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.6,
-      "floors": 5,
       "name": "教学楼2",
+      "x": 33,
+      "z": 54,
+      "w": 76,
+      "d": 22,
+      "floors": 5,
+      "floor_height": 3.6,
       "type": "teaching",
-      "w": 75,
-      "x": 55,
-      "z": 35
+      "door": "south"
     },
     {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.6,
-      "floors": 5,
       "name": "实训楼1",
+      "x": -133,
+      "z": 102,
+      "w": 72,
+      "d": 20,
+      "floors": 5,
+      "floor_height": 3.6,
       "type": "training",
-      "w": 75,
-      "x": -160,
-      "z": 95
+      "door": "south"
     },
     {
-      "d": 20,
-      "door": "south",
-      "floor_height": 3.6,
-      "floors": 5,
       "name": "教学楼1",
+      "x": 33,
+      "z": 106,
+      "w": 76,
+      "d": 20,
+      "floors": 5,
+      "floor_height": 3.6,
       "type": "teaching",
-      "w": 75,
-      "x": 55,
-      "z": 95
+      "door": "south"
     }
   ],
   "colors": {
@@ -215,9 +215,9 @@
     "yellow": "#f2c230"
   },
   "gate": {
-    "width": 30,
-    "x": -55,
-    "z": 165
+    "x": -50,
+    "z": 136,
+    "width": 26
   },
   "meta": {
     "axes": {
@@ -226,62 +226,68 @@
       "z": "south"
     },
     "campus_size": [
-      430,
-      330
+      427,
+      326
     ],
     "data_version": 1,
     "name": "曹县高级技工学校",
-    "note": "坐标为真实米制。x 向东为正，z 向南为正（北为 -z），y 向上。建筑 x/z 为中心点，w 为东西向长度，d 为南北向进深。移植 UE4 时换算见 README。",
+    "note": "坐标按素材分析 REFERENCE.md 量算表（中心±5m、长宽±10%）。x向东、z向南、y向上，单位米。建筑x/z为中心，w东西长，d南北进深。移植UE4换算见README。",
     "origin": "campus center",
     "units": "meter"
   },
   "roads": [
     {
-      "d": 330,
+      "x": -82,
+      "z": 0,
       "w": 10,
-      "x": -112,
-      "z": 0
+      "d": 326
     },
     {
-      "d": 330,
-      "w": 10,
-      "x": 6,
-      "z": 0
+      "x": -11,
+      "z": 20,
+      "w": 9,
+      "d": 286
     },
     {
-      "d": 330,
-      "w": 10,
-      "x": 100,
-      "z": 0
+      "x": 79,
+      "z": 0,
+      "w": 9,
+      "d": 326
     },
     {
-      "d": 10,
-      "w": 430,
       "x": 0,
-      "z": -112
+      "z": -105,
+      "w": 427,
+      "d": 10
     },
     {
-      "d": 10,
-      "w": 430,
       "x": 0,
-      "z": -52
+      "z": -30,
+      "w": 427,
+      "d": 9
     },
     {
-      "d": 10,
-      "w": 430,
       "x": 0,
-      "z": 128
+      "z": 80,
+      "w": 250,
+      "d": 9
     },
     {
-      "d": 16,
+      "x": -60,
+      "z": 128,
+      "w": 300,
+      "d": 9
+    },
+    {
+      "x": 0,
+      "z": 178,
       "w": 560,
-      "x": 0,
-      "z": 180
+      "d": 16
     }
   ],
   "spawn": {
-    "x": -55,
-    "yaw_deg": 0,
-    "z": 152
+    "x": -50,
+    "z": 152,
+    "yaw_deg": 0
   }
 }
