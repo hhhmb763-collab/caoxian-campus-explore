@@ -40,6 +40,20 @@ scripts/main.gd       环境光照 + 相机（M3 起为玩家控制）
 - **需在 UE 重写的逻辑**：玩家控制（CharacterMovement/飞行模式）、触屏虚拟摇杆 UI（UMG）、NPC 巡逻（AIController/行为树或简单样条移动）、楼名牌文字（TextRender/UMG Widget 组件）、材质与光照（Lumen/移动端光照档位）。这些是引擎相关层，数据层不受影响。
 - **构建差异**：UE4 无法在 GitHub 官方 runner 上构建（Epic 授权 + 引擎体积），需自托管 runner（装 UE4.27 + Android SDK/NDK 的机器）或本地打包；Godot 版可直接用 GitHub Actions 云端构建 APK。
 
+## 系统 / 处理器适配
+
+- **目标设备**：一加 Ace 5（PKG110，Android 17，arm64）为真机基准；同时兼容中低端安卓手机。
+- **CPU 架构**：APK 只构建 **arm64-v8a**（现代手机主流，包体小、性能好）；默认不加 arm32（armeabi-v7a），如后续需要兼容老设备再评估开启。
+- **渲染器**：Godot **Compatibility（OpenGL ES 3.0）**，保证中低端 GPU 兼容，不走 Vulkan-only 路线。
+- **系统版本下限**：minSdk 按 Godot 4.4 安卓导出模板默认下限（约 Android 7 / API 24，以模板实际值为准，M5 构建时核实记录）；targetSdk 随模板。
+- **性能分档**（M3/M4 落地，设置里可调，默认中档）：
+  - 低：渲染缩放 0.7、关阴影、NPC 数量减半
+  - 中：渲染缩放 0.85、阴影开（单级联）、NPC 标准数量
+  - 高：渲染缩放 1.0、阴影高质量、NPC 数量加倍
+  - 动态分辨率按帧时间自动微调渲染缩放；帧率上限 60（可关）。
+- **输入**：触屏（虚拟摇杆 + 拖动视角 + 按钮）与键盘鼠标（WASD/空格/F 飞行）双支持。
+- **场景性能**：静态校园用 MultiMesh 批处理合批（几种材质 = 几个 draw call），碰撞形状挂单一 StaticBody，控制节点数量。
+
 ## 构建（M5 落地）
 
 GitHub Actions 云端构建安卓 APK（arm64），推 `vX.Y.Z` 标签自动发布 Release 附 APK。本地不构建 APK，只用 Godot headless 做脚本/场景校验：
