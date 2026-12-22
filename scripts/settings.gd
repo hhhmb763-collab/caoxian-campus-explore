@@ -18,6 +18,7 @@ const PRESETS := [
 var fps: int = 60
 var quality_mode: int = 3 # 0低 1中 2高 3自动 4自定义
 var perf_overlay: bool = false # FPS 性能悬浮窗，默认关
+var weather: String = "sunny" # 天气档位 sunny/cloudy/rain/snow/storm，默认大晴天
 # 逐项参数（当前生效值）
 var render_scale: float = 0.8
 var shadow_level: int = 1
@@ -32,6 +33,7 @@ func load_settings() -> void:
 	if cfg.load(SAVE_PATH) == OK:
 		fps = int(cfg.get_value("display", "fps", 60))
 		quality_mode = clampi(int(cfg.get_value("display", "quality_mode", 3)), 0, 4)
+		weather = str(cfg.get_value("display", "weather", "sunny"))
 		perf_overlay = bool(cfg.get_value("display", "perf_overlay", false))
 		render_scale = clampf(float(cfg.get_value("quality", "render_scale", 0.8)), 0.5, 1.0)
 		shadow_level = clampi(int(cfg.get_value("quality", "shadow_level", 1)), 0, 2)
@@ -50,6 +52,7 @@ func save_settings() -> void:
 	cfg.set_value("display", "fps", fps)
 	cfg.set_value("display", "quality_mode", quality_mode)
 	cfg.set_value("display", "perf_overlay", perf_overlay)
+	cfg.set_value("display", "weather", weather)
 	cfg.set_value("quality", "render_scale", render_scale)
 	cfg.set_value("quality", "shadow_level", shadow_level)
 	cfg.set_value("quality", "npc_cap", npc_cap)
