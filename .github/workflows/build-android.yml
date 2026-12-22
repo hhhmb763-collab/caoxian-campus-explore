@@ -1,6 +1,11 @@
 name: Build Android APK
 
-# 曹县校园探索 — Godot 4.5.1 + Gradle 云端构建（M5 定版）
+# 曹县校园探索 — Godot 4.5.1 + Gradle 云端构建（M5 定版，G1 双变体）
+# 双 APK 变体（用户已确认）：standard=Compatibility GLES3 保底（预设 Android），
+# hq=Mobile Vulkan 高画质（预设 Android HQ，custom_features="hq"）；同包名同签名，
+# 渲染器是 project.godot 设置，hq 构建时 sed 改 rendering_method.mobile="mobile"。
+# 两变体 matrix 并行、fail-fast 关闭（一边失败不取消另一边，不停止正在进行的构建）；
+# Release 由独立 job 汇总双 APK 并列发布。
 # 缓存策略（用户要求提升构建速度）：Godot 引擎+导出模板、Android SDK/NDK、
 # Gradle 依赖/构建缓存、工程导入缓存均用 actions/cache，key 按工具版本+
 # 配置哈希；首次构建下载工具较慢，后续命中缓存跳过下载与大部分编译。
@@ -34,8 +39,22 @@ env:
 
 jobs:
   build:
+    name: Build (${{ matrix.variant }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            preset: "Android"
+            rendering_method: "gl_compatibility"
+          - variant: hq
+            preset: "Android HQ"
+            rendering_method: "mobile"
+    outputs:
+      # 两变体版本号一致，matrix outputs 取最后完成者即可（Release job 用）
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -65,7 +84,7 @@ jobs:
           CODE=$((MA * 10000 + MI * 100 + PA))
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
-          echo "构建版本 $VERSION (versionCode $CODE)"
+          echo "构建版本 $VERSION (versionCode $CODE)，变体 ${{ matrix.variant }}（预设 ${{ matrix.preset }}，渲染器 ${{ matrix.rendering_method }}）"
 
       - name: Cache Godot engine and export templates
         id: cache-godot
@@ -128,16 +147,18 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-godot-${{ env.GODOT_VERSION }}-${{ hashFiles('export_presets.cfg', 'project.godot') }}
+          key: gradle-godot-${{ env.GODOT_VERSION }}-${{ matrix.variant }}-${{ hashFiles('export_presets.cfg', 'project.godot') }}
           restore-keys: |
+            gradle-godot-${{ env.GODOT_VERSION }}-${{ matrix.variant }}-
             gradle-godot-${{ env.GODOT_VERSION }}-
 
       - name: Cache Godot import
         uses: actions/cache@v4
         with:
           path: .godot/imported
-          key: godot-import-${{ env.GODOT_VERSION }}-${{ hashFiles('assets/**', 'icon.svg') }}
+          key: godot-import-${{ env.GODOT_VERSION }}-${{ matrix.variant }}-${{ hashFiles('assets/**', 'icon.svg') }}
           restore-keys: |
+            godot-import-${{ env.GODOT_VERSION }}-${{ matrix.variant }}-
             godot-import-${{ env.GODOT_VERSION }}-
 
       - name: Prepare keystore and log config
@@ -167,6 +188,23 @@ jobs:
           } > log_config.cfg
           echo "keystore 与 log_config.cfg 已准备"
 
+      - name: Apply variant rendering method
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 渲染器是启动期项目设置，预设里没有：hq 变体构建时改 project.godot，
+          # standard 变体保持 gl_compatibility 并断言未被误改。
+          if [[ "${{ matrix.variant }}" == "hq" ]]; then
+            sed -i 's|^renderer/rendering_method\.mobile=.*|renderer/rendering_method.mobile="mobile"|' project.godot
+            grep -q '^custom_features="hq"$' export_presets.cfg \
+              || { echo "::error::高画质预设缺 custom_features=\"hq\" 标记"; exit 1; }
+          fi
+          grep -q '^renderer/rendering_method\.mobile="${{ matrix.rendering_method }}"$' project.godot \
+            || { echo "::error::渲染器设置与变体不符（期望 ${{ matrix.rendering_method }}）"; grep -n rendering_method project.godot; exit 1; }
+          grep -q '^name="${{ matrix.preset }}"$' export_presets.cfg \
+            || { echo "::error::导出预设 ${{ matrix.preset }} 不存在"; exit 1; }
+          echo "变体 ${{ matrix.variant }}：预设 ${{ matrix.preset }}，rendering_method.mobile=${{ matrix.rendering_method }}"
+
       - name: Import project and write editor settings
         shell: bash
         run: |
@@ -185,8 +223,11 @@ jobs:
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
+          # sed 命中两预设的 version/name 与 version/code（标准/高画质同版本）
           sed -i "s|^version/name=.*|version/name=\"${{ steps.ver.outputs.version }}\"|" export_presets.cfg
           sed -i "s|^version/code=.*|version/code=${{ steps.ver.outputs.code }}|" export_presets.cfg
+          [ "$(grep -c '^version/name="${{ steps.ver.outputs.version }}"$' export_presets.cfg)" = "2" ] \
+            || { echo "::error::两预设版本号未同步"; grep -n '^version/' export_presets.cfg; exit 1; }
 
       - name: Export APK (Gradle)
         shell: bash
@@ -201,14 +242,14 @@ jobs:
           GODOT="$HOME/godot/Godot_v${GODOT_RELEASE}_linux.x86_64"
           mkdir -p build
           "$GODOT" --headless --path . --install-android-build-template \
-            --export-release "Android" "build/CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64.apk"
+            --export-release "${{ matrix.preset }}" "build/CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64-${{ matrix.variant }}.apk"
           ls -lh build/
 
       - name: Verify APK (assertions)
         shell: bash
         run: |
           set -euo pipefail
-          APK="build/CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64.apk"
+          APK="build/CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64-${{ matrix.variant }}.apk"
           BT="$HOME/android-sdk/build-tools/${ANDROID_BUILD_TOOLS}"
           NDK="$HOME/android-sdk/ndk/${ANDROID_NDK}"
           test -f "$APK"
@@ -239,26 +280,49 @@ jobs:
           done
           [ "$FAIL" = 0 ] || exit 1
           "$BT/zipalign" -c -P 16 -v 4 "$APK" | tail -3
-          (cd build && sha256sum *.apk | tee SHA256SUMS)
+          (cd build && sha256sum *.apk | tee "SHA256SUMS-${{ matrix.variant }}")
           ls -lh "$APK"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64
+          name: CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64-${{ matrix.variant }}
           path: |
             build/*.apk
-            build/SHA256SUMS
+            build/SHA256SUMS-${{ matrix.variant }}
           retention-days: 30
 
+  release:
+    name: Publish Release (dual APK)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download both variant artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: CaoxianCampus-v*-arm64-*
+          merge-multiple: true
+          path: build
+
       - name: Publish Release (tag only)
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION="${{ steps.ver.outputs.version }}"
+          VERSION="${{ needs.build.outputs.version }}"
+          ls -lh build/
+          # 双变体缺一不可：任一变体构建失败时 needs 已拦截，这里再断言文件齐全
+          test -f "build/CaoxianCampus-v$VERSION-arm64-standard.apk" \
+            || { echo "::error::缺标准版 APK，拒绝发布单变体 Release"; exit 1; }
+          test -f "build/CaoxianCampus-v$VERSION-arm64-hq.apk" \
+            || { echo "::error::缺高画质版 APK，拒绝发布单变体 Release"; exit 1; }
+          (cd build && sha256sum *.apk | tee SHA256SUMS)
           awk -v v="$VERSION" '
             $0 ~ "^## \\[?v?" v "\\]?" {found=1; next}
             found && /^## / {exit}
@@ -270,8 +334,13 @@ jobs:
           {
             echo ""
             echo "---"
-            echo "APK：arm64-v8a，Android 12+（minSdk 31 / targetSdk 35），骁龙/天玑适配，Compatibility GLES3。"
-            echo "SHA256 见 SHA256SUMS。真机表现待验证。"
+            echo "## 选包指引（双 APK，同包名同签名，可互相覆盖安装、数据保留）"
+            echo ""
+            echo "- **高画质版** \`CaoxianCampus-v$VERSION-arm64-hq.apk\`：Mobile Vulkan 渲染，光影/色调更接近 UE 风。推荐骁龙 8 系/天玑 9 系等较新机型（如一加 Ace 5）。"
+            echo "- **标准版** \`CaoxianCampus-v$VERSION-arm64-standard.apk\`：Compatibility GLES3 保底，兼容面最广。中低端机型、或高画质版出现闪退/花屏时装这个。"
+            echo "- 两版功能与版本号一致，仅渲染与画质规格不同；装错了直接覆盖安装另一版即可，不用卸载。"
+            echo ""
+            echo "APK：arm64-v8a，Android 12+（minSdk 31 / targetSdk 35）。SHA256 见 SHA256SUMS。真机表现待验证。"
           } >> /tmp/release-notes.md
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             gh release upload "v$VERSION" build/*.apk build/SHA256SUMS --clobber
