@@ -247,9 +247,15 @@ jobs:
           # 的 pkg + ".fileprovider" 一致。双变体共用同一模板，故都带。
           python3 - <<'PYEOF'
           import os, pathlib, sys
-          manifest = pathlib.Path("android/build/src/main/AndroidManifest.xml")
-          if not manifest.is_file():
-              sys.exit(f"::error::模板 manifest 不存在: {manifest}")
+          # 模板 manifest 实际位置随 Godot 版本结构而定（4.5.1 实测不在
+          # src/main 下），自动查找并打印 android/ 结构便于诊断
+          candidates = [p for p in pathlib.Path("android").rglob("AndroidManifest.xml")
+                        if "build/build" not in str(p) and "intermediates" not in str(p)]
+          print("android/ 结构:", [str(p) for p in sorted(pathlib.Path("android").rglob("*"))[:60]])
+          print("manifest 候选:", [str(p) for p in candidates])
+          if not candidates:
+              sys.exit("::error::模板 manifest 不存在（android/ 下无 AndroidManifest.xml）")
+          manifest = candidates[0]
           text = manifest.read_text(encoding="utf-8")
           pkg = os.environ["PACKAGE_NAME"]
           if "androidx.core.content.FileProvider" not in text:
@@ -275,7 +281,11 @@ jobs:
           manifest.write_text(text, encoding="utf-8")
           assert text.count("androidx.core.content.FileProvider") == 1
           assert f"{pkg}.fileprovider" in text
-          xml_dir = pathlib.Path("android/build/src/main/res/xml")
+          # res/xml 与 manifest 同级 res/（模板结构）或 src/main/res 兜底
+          res_base = manifest.parent / "res"
+          if not res_base.is_dir() and (manifest.parent / "src/main/res").is_dir():
+              res_base = manifest.parent / "src/main/res"
+          xml_dir = res_base / "xml"
           xml_dir.mkdir(parents=True, exist_ok=True)
           (xml_dir / "file_paths.xml").write_text(
               '<?xml version="1.0" encoding="utf-8"?>\n'
