@@ -45,14 +45,14 @@ scripts/main.gd       环境光照 + 相机（M3 起为玩家控制）
 - **目标设备**：一加 Ace 5（PKG110，Android 17，arm64）为真机基准；适配范围为**骁龙 + 天玑芯片、Android 12~17**。
 - **CPU 架构**：APK 只构建 **arm64-v8a**（现代手机主流，包体小、性能好）；默认不加 arm32（armeabi-v7a），如后续需要兼容老设备再评估开启。
 - **渲染器**：Godot **Compatibility（OpenGL ES 3.0）**，保证中低端 GPU 兼容，不走 Vulkan-only 路线。
-- **系统版本**：**minSdk = 31（Android 12）**，覆盖 Android 12~17；targetSdk 取所用 Godot 稳定版导出模板支持的最高值，M5 构建时以 aapt2 输出如实记录。
+- **系统版本**：**minSdk = 31（Android 12）**，覆盖 Android 12~17；targetSdk = 36（跟随 Godot 当前稳定版导出模板默认值 android-36 + NDK 29，不手动改 37；Android 17 真机可正常运行 target 36 的 APK）。
 - **GPU 兼容**：Compatibility 渲染器基于 OpenGL ES 3.0，Godot 官方文档确认 Adreno 306 / Mali-T628 起支持，覆盖骁龙 Adreno 与天玑 Mali/Immortalis。
-- **16KB page size**：CI 构建后校验 APK 原生库 16KB 对齐（Android 官方要求，NDK r28+ 默认对齐）；选 Godot 版本时优先选导出模板已支持 16KB 的版本。
-- **纹理压缩**：ETC2/ASTC（工程已开启 `import_etc2_astc`）。
+- **16KB page size**：CI 构建后校验 APK 原生库 16KB 对齐（Android 官方要求，NDK r28+ 默认对齐）；须用 Godot ≥4.5 的导出模板（4.4 及更早模板 .so 未做 16KB 对齐，M5 构建时升级引擎版本并跑 llvm-objdump/zipalign -P 16 三条校验，不合格 CI 失败）。
+- **纹理压缩**：Compatibility 渲染器下用 ETC2（ASTC 的 High Quality 选项在 Compatibility 下禁用，切 Mobile/Vulkan 实验版时再评估）。
 - **性能分档**（M3/M4 落地，设置里可调，默认中档）：
-  - 低：渲染缩放 0.7、关阴影、NPC 数量减半
-  - 中：渲染缩放 0.85、阴影开（单级联）、NPC 标准数量
-  - 高：渲染缩放 1.0、阴影高质量、NPC 数量加倍
+  - 低：渲染缩放 0.6、关阴影、NPC 12
+  - 中：渲染缩放 0.8、阴影开（单级联）、NPC 25
+  - 高：渲染缩放 1.0、阴影高质量、NPC 40（MSAA 2x 可选）
   - 动态分辨率按帧时间自动微调渲染缩放；帧率档位 30/45/60/90/120 可切换（默认 60，设置里按屏幕刷新率提示，90/120 档更发热耗电；物理 tick 固定 60 + 物理插值保证高刷平滑；选择持久化保存）。
 - **输入**：触屏（虚拟摇杆 + 拖动视角 + 按钮）与键盘鼠标（WASD/空格/F 飞行）双支持。
 - **场景性能**：静态校园用 MultiMesh 批处理合批（几种材质 = 几个 draw call），碰撞形状挂单一 StaticBody，控制节点数量。

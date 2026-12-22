@@ -6,8 +6,8 @@ extends RefCounted
 
 const FPS_TIERS := [30, 45, 60, 90, 120]
 const QUALITY_NAMES := ["低", "中", "高"]
-const RENDER_SCALES := [0.7, 0.85, 1.0]
-const NPC_COUNTS := [20, 40, 80]
+const RENDER_SCALES := [0.6, 0.8, 1.0]
+const NPC_COUNTS := [12, 25, 40]
 const SAVE_PATH := "user://settings.cfg"
 
 var fps: int = 60
