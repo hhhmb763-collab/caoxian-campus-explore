@@ -69,7 +69,7 @@ func _process(delta: float) -> void:
 	var low_idx := clampi(int(sorted.size() * 0.99), 0, maxi(0, sorted.size() - 1))
 	var low_ms: float = sorted[low_idx] if not sorted.is_empty() else 0.0
 	var fps_tier := _settings.fps if _settings != null else Engine.max_fps
-	var quality := GameSettings.QUALITY_NAMES[_settings.quality] if _settings != null else "-"
+	var quality := _settings.quality_label() if _settings != null else "-"
 	var scale := get_viewport().scaling_3d_scale
 	var pos := _player.global_position if _player != null else Vector3.ZERO
 	_label.text = "FPS %d  帧时间 %.1fms  1%%low %.0ffps\n档位 %d帧 / 画质%s / 缩放%.2f\nDrawCalls %d  对象 %d  节点 %d\n内存 %.0fMB  显存 %.0fMB\nGPU %s\n坐标 (%.0f, %.0f, %.0f)" % [

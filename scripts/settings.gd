@@ -1,36 +1,62 @@
 class_name GameSettings
 extends RefCounted
-## 游戏设置：帧率档位 30/45/60/90/120（默认 60）、性能分档低/中/高（默认中）。
-## 物理 tick 固定 60 不随帧率变，靠物理插值保证高刷平滑。选择持久化到 user://settings.cfg。
+## 游戏设置：帧率五档 30/45/60/90/120（默认60）；画质 低/中/高/自动/自定义。
+## 预设档位本质是给逐项参数赋一组值；自定义展开逐项调节，改任一项自动切自定义。
+## 全部即时生效、持久化到 user://settings.cfg。物理 tick 固定 60 + 物理插值。
 ## 设置界面在 M3 集成时接入 HUD，本模块提供数据与应用逻辑。
 
 const FPS_TIERS := [30, 45, 60, 90, 120]
-const QUALITY_NAMES := ["低", "中", "高"]
-const RENDER_SCALES := [0.6, 0.8, 1.0]
-const NPC_COUNTS := [12, 25, 40]
+const QUALITY_NAMES := ["低", "中", "高", "自动", "自定义"]
 const SAVE_PATH := "user://settings.cfg"
+# 预设参数表：[渲染缩放, 阴影0关1低2高, 路人数, 抗锯齿0关1FXAA2MSAA2x3MSAA4x, 可视距离m, 树木密度, 贴图0低1中2高]
+const PRESETS := [
+	[0.6, 0, 12, 0, 260.0, 0.5, 0],
+	[0.8, 1, 25, 1, 420.0, 0.8, 1],
+	[1.0, 2, 40, 2, 600.0, 1.0, 2],
+]
 
 var fps: int = 60
-var quality: int = 1 # 0低 1中 2高
+var quality_mode: int = 3 # 0低 1中 2高 3自动 4自定义
 var perf_overlay: bool = false # FPS 性能悬浮窗，默认关
-var quality_auto: bool = true # 画质自动（按 GPU 推荐）；手动选低/中/高后关闭自动
+# 逐项参数（当前生效值）
+var render_scale: float = 0.8
+var shadow_level: int = 1
+var npc_cap: int = 25
+var aa_mode: int = 1
+var view_distance: float = 420.0
+var tree_density_val: float = 0.8
+var texture_quality: int = 1
 
 func load_settings() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(SAVE_PATH) == OK:
 		fps = int(cfg.get_value("display", "fps", 60))
-		quality = clampi(int(cfg.get_value("display", "quality", 1)), 0, 2)
+		quality_mode = clampi(int(cfg.get_value("display", "quality_mode", 3)), 0, 4)
 		perf_overlay = bool(cfg.get_value("display", "perf_overlay", false))
-		quality_auto = bool(cfg.get_value("display", "quality_auto", true))
+		render_scale = clampf(float(cfg.get_value("quality", "render_scale", 0.8)), 0.5, 1.0)
+		shadow_level = clampi(int(cfg.get_value("quality", "shadow_level", 1)), 0, 2)
+		npc_cap = clampi(int(cfg.get_value("quality", "npc_cap", 25)), 0, 60)
+		aa_mode = clampi(int(cfg.get_value("quality", "aa_mode", 1)), 0, 3)
+		view_distance = clampf(float(cfg.get_value("quality", "view_distance", 420.0)), 150.0, 600.0)
+		tree_density_val = clampf(float(cfg.get_value("quality", "tree_density", 0.8)), 0.0, 1.0)
+		texture_quality = clampi(int(cfg.get_value("quality", "texture_quality", 1)), 0, 2)
 	if not FPS_TIERS.has(fps):
 		fps = 60
+	if quality_mode != 4:
+		_apply_preset(_preset_index())
 
 func save_settings() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("display", "fps", fps)
-	cfg.set_value("display", "quality", quality)
+	cfg.set_value("display", "quality_mode", quality_mode)
 	cfg.set_value("display", "perf_overlay", perf_overlay)
-	cfg.set_value("display", "quality_auto", quality_auto)
+	cfg.set_value("quality", "render_scale", render_scale)
+	cfg.set_value("quality", "shadow_level", shadow_level)
+	cfg.set_value("quality", "npc_cap", npc_cap)
+	cfg.set_value("quality", "aa_mode", aa_mode)
+	cfg.set_value("quality", "view_distance", view_distance)
+	cfg.set_value("quality", "tree_density", tree_density_val)
+	cfg.set_value("quality", "texture_quality", texture_quality)
 	cfg.save(SAVE_PATH)
 
 func set_fps(value: int) -> void:
@@ -39,18 +65,8 @@ func set_fps(value: int) -> void:
 		Engine.max_fps = fps
 		save_settings()
 
-## 手动选档（0低/1中/2高）即时生效并关闭自动；value=-1 表示切回自动。
-func set_quality(value: int, viewport: Viewport) -> void:
-	if value < 0:
-		quality_auto = true
-	else:
-		quality = clampi(value, 0, 2)
-		quality_auto = false
-	apply(viewport)
-	save_settings()
-
 ## 按 GPU 名称推荐档位：骁龙 Adreno 7xx/8xx、天玑 Immortalis/Mali-G7x 为高；
-## Adreno 6xx、Mali-G5x/G6x 为中；其余为低。运行时帧时间自适应缩放再兜底。
+## Adreno 6xx、Mali-G5x/G6x 为中；其余为低。
 static func recommended_quality() -> int:
 	var gpu := RenderingServer.get_video_adapter_name().to_lower()
 	if "adreno (tm) 7" in gpu or "adreno (tm) 8" in gpu or "adreno 7" in gpu or "adreno 8" in gpu \
@@ -60,28 +76,80 @@ static func recommended_quality() -> int:
 		return 1
 	return 0
 
-func effective_quality() -> int:
-	return recommended_quality() if quality_auto else quality
+func _preset_index() -> int:
+	return recommended_quality() if quality_mode == 3 else clampi(quality_mode, 0, 2)
 
-## 树木密度系数与可见距离（M4 绿化按此生成/裁剪）
-func tree_density() -> float:
-	return [0.5, 0.8, 1.0][effective_quality()]
+func _apply_preset(idx: int) -> void:
+	var p: Array = PRESETS[idx]
+	render_scale = float(p[0])
+	shadow_level = int(p[1])
+	npc_cap = int(p[2])
+	aa_mode = int(p[3])
+	view_distance = float(p[4])
+	tree_density_val = float(p[5])
+	texture_quality = int(p[6])
 
-func visibility_range() -> float:
-	return [260.0, 420.0, 700.0][effective_quality()]
+## 切换画质档位 0低/1中/2高/3自动/4自定义，即时生效。
+func set_quality_mode(mode: int, viewport: Viewport) -> void:
+	quality_mode = clampi(mode, 0, 4)
+	if quality_mode != 4:
+		_apply_preset(_preset_index())
+	apply(viewport)
+	save_settings()
+
+## 兼容旧接口：0/1/2 手动档，-1 自动。
+func set_quality(value: int, viewport: Viewport) -> void:
+	set_quality_mode(3 if value < 0 else value, viewport)
+
+## 自定义逐项调节：改任一项自动切到自定义模式。key 见逐项参数名。
+func set_custom_param(key: String, value: Variant, viewport: Viewport) -> void:
+	match key:
+		"render_scale":
+			render_scale = clampf(snappedf(float(value), 0.05), 0.5, 1.0)
+		"shadow_level":
+			shadow_level = clampi(int(value), 0, 2)
+		"npc_cap":
+			npc_cap = clampi(int(value), 0, 60)
+		"aa_mode":
+			aa_mode = clampi(int(value), 0, 3)
+		"view_distance":
+			view_distance = clampf(float(value), 150.0, 600.0)
+		"tree_density":
+			tree_density_val = clampf(float(value), 0.0, 1.0)
+		"texture_quality":
+			texture_quality = clampi(int(value), 0, 2)
+		_:
+			return
+	quality_mode = 4
+	apply(viewport)
+	save_settings()
 
 func apply(viewport: Viewport) -> void:
 	Engine.max_fps = fps
 	Engine.physics_ticks_per_second = 60
 	if viewport != null:
-		viewport.scaling_3d_scale = RENDER_SCALES[effective_quality()]
-		viewport.msaa_3d = Viewport.MSAA_2X if effective_quality() == 2 else Viewport.MSAA_DISABLED
+		viewport.scaling_3d_scale = render_scale
+		viewport.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_DISABLED,
+			Viewport.MSAA_2X, Viewport.MSAA_4X][aa_mode]
+		viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if aa_mode == 1 \
+			else Viewport.SCREEN_SPACE_AA_DISABLED
+		# 贴图质量运行时以 mipmap bias 实现（低=+1 更省显存带宽，高=-0.5 更锐利），无需重启
+		viewport.texture_mipmap_bias = [1.0, 0.0, -0.5][texture_quality]
+
+func quality_label() -> String:
+	return QUALITY_NAMES[quality_mode]
 
 func npc_count() -> int:
-	return NPC_COUNTS[effective_quality()]
+	return npc_cap
 
 func shadows_enabled() -> bool:
-	return effective_quality() > 0
+	return shadow_level > 0
+
+func tree_density() -> float:
+	return tree_density_val
+
+func visibility_range() -> float:
+	return view_distance
 
 ## 屏幕刷新率提示：120 档仅在 120Hz 屏 + 高性能芯片上有意义，且发热耗电更高。
 static func refresh_rate_hint() -> String:

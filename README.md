@@ -49,7 +49,7 @@ scripts/main.gd       环境光照 + 相机（M3 起为玩家控制）
 - **GPU 兼容**：Compatibility 渲染器基于 OpenGL ES 3.0，Godot 官方文档确认 Adreno 306 / Mali-T628 起支持，覆盖骁龙 Adreno 与天玑 Mali/Immortalis。
 - **16KB page size**：CI 构建后校验 APK 原生库 16KB 对齐（Android 官方要求，NDK r28+ 默认对齐）；须用 Godot ≥4.5 的导出模板（4.4 及更早模板 .so 未做 16KB 对齐，M5 构建时升级引擎版本并跑 llvm-objdump/zipalign -P 16 三条校验，不合格 CI 失败）。
 - **纹理压缩**：Compatibility 渲染器下用 ETC2（ASTC 的 High Quality 选项在 Compatibility 下禁用，切 Mobile/Vulkan 实验版时再评估）。
-- **性能分档**（设置页自由切换低/中/高/自动，自动按 GPU 推荐；切换即时生效不重启，持久化保存；与帧率五档、FPS 悬浮窗开关同放设置页）：
+- **性能分档**（设置页自由切换低/中/高/自动/自定义，自动按 GPU 推荐；自定义可逐项调渲染缩放50%~100%、阴影关/低/高、路人0~60、抗锯齿关/FXAA/MSAA2x/4x、可视距离150~600m、树木密度0%~100%、贴图质量低/中/高（mipmap bias 运行时生效）；预设档位即给这些参数赋一组值，改任一项自动切自定义；全部即时生效不重启、持久化保存；与帧率五档、FPS 悬浮窗开关同放设置页）：
   - 低：渲染缩放 0.6、关阴影、NPC 12
   - 中：渲染缩放 0.8、阴影开（单级联）、NPC 25
   - 高：渲染缩放 1.0、阴影高质量、NPC 40（MSAA 2x 可选）
