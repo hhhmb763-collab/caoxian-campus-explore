@@ -7,6 +7,11 @@ extends CanvasLayer
 ## 换源重下；校验通过调起系统安装器（安卓 JavaClassWrapper +
 ## AndroidRuntime + FileProvider，见 _install_apk 注释的导出配置需求）。
 ## 无网/失败：自动检查静默，手动检查弹窗提示。
+## 双变体（v0.2.0，规划 §1）：Release 并列标准版（-arm64.apk）与高画质版
+## （-arm64-hq.apk），按当前实际渲染方法选包——mobile 选 -hq，其余选标准；
+## 高画质包在 Vulkan 不支持设备上回退 OpenGL 时实际方法非 mobile，
+## 更新会自动切回标准版（期望的回退）。旧版单 APK Release 无 -hq 时
+## 回退选唯一 arm64 包。SHA256 按所选包名在 SHA256SUMS 中匹配（双行）。
 ##
 ## 集成：var uc := UpdateChecker.new(); add_child(uc)
 ##   uc.check_update(false)  # 启动自动（或 uc.start_auto_check(2.0) 延迟）
@@ -84,6 +89,29 @@ func _ready() -> void:
 ## 当前版本号（project.godot application/config/version）。
 static func current_version() -> String:
 	return str(ProjectSettings.get_setting("application/config/version", "0.0.0"))
+
+## 当前是否为高画质变体：实际渲染方法 mobile（Mobile Vulkan）才算，
+## 读实际生效值而非项目设置（官方文档 class_renderingserver
+## get_current_rendering_method；Vulkan 回退 OpenGL 时返回 gl_compatibility）。
+static func is_hq_variant() -> bool:
+	return RenderingServer.get_current_rendering_method() == "mobile"
+
+## 当前变体显示名（设置页/弹窗用）。
+static func variant_name() -> String:
+	return "高画质版" if is_hq_variant() else "标准版"
+
+## Release 资产选包评分：变体匹配最高，arm64 次之，与资产顺序无关。
+## 高画质版资产名含 -hq；标准版为不含 -hq 的 arm64 包。
+static func _asset_score(asset_name: String, want_hq: bool) -> int:
+	var n := asset_name.to_lower()
+	if not n.ends_with(".apk"):
+		return -1
+	var score := 0
+	if n.contains("arm64"):
+		score += 2
+	if n.contains("-hq") == want_hq:
+		score += 4
+	return score
 
 ## 版本比较：a>b 返回 1，相等 0，a<b 返回 -1（忽略 v 前缀与 -后缀）。
 static func compare_versions(a: String, b: String) -> int:
@@ -225,17 +253,22 @@ func _on_api_completed(result: int, code: int, _headers: PackedStringArray,
 		"html_url": str(rel.get("html_url", "")),
 		"published_at": str(rel.get("published_at", "")),
 		"apk_name": "", "apk_url": "", "apk_size": 0, "sums_url": "",
+		"variant": variant_name(),
 	}
+	# 按当前变体选包：mobile 选 -hq 资产，否则标准版；评分制保证
+	# 双 APK 并列时不被资产顺序带偏，旧单包 Release 回退唯一包。
+	var want_hq := is_hq_variant()
+	var best_score := -1
 	for asset_v in rel.get("assets", []):
 		var asset := asset_v as Dictionary
 		var aname := str(asset.get("name", ""))
 		var aurl := str(asset.get("browser_download_url", ""))
-		if aname.to_lower().ends_with(".apk"):
-			# 优先 arm64 包；只有一个 APK 时直接用
-			if str(_info["apk_url"]).is_empty() or aname.to_lower().contains("arm64"):
-				_info["apk_name"] = aname
-				_info["apk_url"] = aurl
-				_info["apk_size"] = int(asset.get("size", 0))
+		var score := _asset_score(aname, want_hq)
+		if score > best_score:
+			best_score = score
+			_info["apk_name"] = aname
+			_info["apk_url"] = aurl
+			_info["apk_size"] = int(asset.get("size", 0))
 		elif aname == "SHA256SUMS":
 			_info["sums_url"] = aurl
 	if compare_versions(version, current_version()) <= 0:
@@ -389,17 +422,20 @@ static func _sha256_of_file(path: String) -> String:
 
 # ---------------------------------------------------------------- 安装
 ## 调起系统安装器。安卓走官方文档的 JavaClassWrapper + AndroidRuntime
-## （godot-docs tutorials/platform/android/javaclasswrapper_and_androidruntimeplugin）：
-## FileProvider 生成 content:// URI + ACTION_VIEW + APK MIME +
-## FLAG_GRANT_READ_URI_PERMISSION。导出配置需求（协调方改 export_presets/CI）：
-## 1) permissions/custom_permissions 加
-##    android.permission.REQUEST_INSTALL_PACKAGES（internet 已有）；
-## 2) AndroidManifest 声明 FileProvider，authority="${applicationId}.fileprovider"，
-##    meta-data android.support.FILE_PROVIDER_PATHS -> @xml/file_paths，
-##    file_paths 含 <files-path name="updates" path="updates/"/>（user:// 对应
-##    应用 files 目录）。Godot 导出预设本身无此声明，需 Gradle 构建后
-##    由 CI 打补丁或自定义 Android 构建模板写入 manifest + res/xml。
-## 未声明 provider 时 getUriForFile 返回 null/抛错，此处回退 shell_open
+## （godot-docs tutorials/platform/android/javaclasswrapper_and_androidruntimeplugin：
+## AndroidRuntime 单例取 Activity/Context，JavaClassWrapper.wrap 调 Java 类）：
+## FileProvider.getUriForFile 生成 content:// URI + ACTION_VIEW + APK MIME +
+## FLAG_GRANT_READ_URI_PERMISSION + FLAG_ACTIVITY_NEW_TASK。
+## 导出配置已由 CI 落地（v0.2.0，双变体都带）：preset custom_permissions
+## 声明 REQUEST_INSTALL_PACKAGES；CI 给 Gradle 模板
+## android/build/src/main/AndroidManifest.xml 注入
+## androidx.core.content.FileProvider（authorities=<包名>.fileprovider，
+## exported=false，grantUriPermissions=true，meta-data
+## android.support.FILE_PROVIDER_PATHS -> @xml/file_paths），
+## file_paths 为 <files-path name="updates" path="updates/"/>
+## （user://updates 对应应用 files/updates，与 DOWNLOAD_DIR 一致）；
+## CI 断言双包 manifest/权限/dex 类齐全才发布。
+## 任一步失败（无单例/未授权先跳设置页/uri 为 null）回退 shell_open
 ## 与打开 Release 页，保证用户总能手动安装。真机待验证。
 func _install_apk(path: String) -> bool:
 	var abs_path := ProjectSettings.globalize_path(path)
@@ -426,9 +462,12 @@ func _install_apk(path: String) -> bool:
 			var ProviderClass: Variant = JavaClassWrapper.wrap(
 					"androidx.core.content.FileProvider")
 			var IntentClass2: Variant = JavaClassWrapper.wrap("android.content.Intent")
-			var file: Variant = FileClass.File(abs_path)
-			var uri: Variant = ProviderClass.getUriForFile(
-					context, pkg + ".fileprovider", file)
+			var uri: Variant = null
+			if FileClass != null and ProviderClass != null and IntentClass2 != null:
+				var file: Variant = FileClass.File(abs_path)
+				# 路径不在 file_paths 覆盖内时 Java 侧抛异常，wrapper 返回 null
+				uri = ProviderClass.getUriForFile(
+						context, pkg + ".fileprovider", file)
 			if uri != null:
 				var intent2: Variant = IntentClass2.Intent(IntentClass2.ACTION_VIEW)
 				intent2.setDataAndType(uri,
@@ -437,7 +476,7 @@ func _install_apk(path: String) -> bool:
 				intent2.addFlags(IntentClass2.FLAG_ACTIVITY_NEW_TASK)
 				activity.startActivity(intent2)
 				return true
-			_note = "系统安装器调起失败（FileProvider 未配置），已尝试用文件管理器打开安装包。"
+			_note = "系统安装器调起失败，已尝试用文件管理器打开安装包；仍不行可到 Release 页手动下载安装。"
 			_refresh_done_dialog()
 	if OS.shell_open("file://" + abs_path) == OK:
 		return true
@@ -568,8 +607,9 @@ func _hide_dialog() -> void:
 
 func _refresh_available_dialog() -> void:
 	_title.text = "发现新版本 v" + str(_info.get("version", ""))
-	_subtitle.text = "当前版本 v%s → 最新版本 v%s" % [
-		current_version(), str(_info.get("version", ""))]
+	_subtitle.text = "当前版本 v%s（%s）→ 最新版本 v%s（%s）" % [
+		current_version(), variant_name(),
+		str(_info.get("version", "")), str(_info.get("variant", variant_name()))]
 	var body := str(_info.get("body", "")).strip_edges()
 	if body.is_empty():
 		body = "（该版本没有填写更新说明）"

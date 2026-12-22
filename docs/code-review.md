@@ -304,3 +304,56 @@
 - CR-67 骑电动车无法滑动视角：转视角只在 Player，驾驶相机每帧硬重置车后。
 - CR-68 帧率 120 档 FPS 仍 60：project.godot run/max_fps=60 启动锁死。
 - CR-69 主角无走路动画（盒子身体静态）。
+
+---
+
+## v0.2.0 独立审查（双变体 CI / FileProvider / quality_env / PBR 材质 / 人物 PBR·书包·脚陷地 / 默认最高画质 / 设置显示变体）
+
+> 审查范围：`AGENTS.md`、`REQUIREMENTS.md`、`IMPLEMENTED.md`、`docs/high-quality-characters-plan.md` + 全部未提交改动（14 个已跟踪文件 diff + 未跟踪的 `scripts/systems/quality_env.gd`、9 张 PBR 贴图及 `.import`、规划文档与 6 张 `docs/hq_*.png` 截图）。只审查未改代码；未跑 headless/CI/真机（避免改动工作区 import 缓存），结论为静态审查 + workflow YAML 解析校验。编号续 CR-70。
+
+### 结论：暂不可发版（有 2 项阻断，均为发版门禁/同步问题，非玩法代码崩溃）
+
+双变体机制、FileProvider 注入、quality_env 分流、人物 PBR/书包/脚底补偿的**实现逻辑总体成立**，未发现会改坏已发布玩法（载具/天气/昼夜/NPC 互动/地图传送/日志）的硬伤；但当前工作区状态直接打 tag 会发出「游戏内版本号仍是 0.1.2」的包，且 CI 无法证明两个 APK 的渲染方法真的不同。修掉 CR-70、CR-71 后可发版，错误/风险项可排 v0.2.1。
+
+### 阻断
+
+- **CR-70 版本号三处同步未做 + CHANGELOG/IMPLEMENTED 未更新**：`project.godot config/version="0.1.2"`、`export_presets.cfg version/name="0.1.2"`、`CHANGELOG.md` 无 v0.2.0 小节、`data/changelog.json` 无 0.2.0 条目、`IMPLEMENTED.md` 无 v0.2.0 行（违反 AGENTS 三文件同步与「版本号三处同步」）。CI 只 sed `export_presets.cfg` 的 version/name+code，**不改 `project.godot`**；而游戏内 `UpdateChecker.current_version()` 与设置页版本读的正是 `config/version`。后果：tag v0.2.0 出的包 APK versionName=0.2.0，但游戏内自认 0.1.2 → 设置页显示 v0.1.2、更新检查永远提示「发现新版本 v0.2.0」形成更新死循环、Release 说明走 awk 兜底的空文案、设置页更新日志缺本版。发版前必须同步五处（project.godot / export_presets / CHANGELOG / changelog.json / IMPLEMENTED，AGENTS 里程碑勾选一并）。
+- **CR-71 CI 双变体断言漏洞：不验 APK 内实际渲染方法**：Verify 步骤对双包验了签名/包名/versionName+Code/min31/target35/arm64/双权限/FileProvider manifest+dex/log_config/16KB/zipalign/同证书/SHA256SUMS 两行，覆盖面好；但**没有任何断言证明标准包内是 gl_compatibility、高画质包内是 mobile**。现有保证只有导出前 grep `project.godot` 两行（导出输入正确 ≠ 产物正确）：高画质构建前只 `rm -rf android/build/build`，模板 `src/main/assets` 里的 pck、`.godot` 导入缓存、Gradle 增量若任一层沿用标准版 pck，就会发出两个内容相同的标准版（文件名一个带 -hq），CI 全绿、用户装「高画质版」实际跑 Compatibility、设置页显示标准版、游戏内更新按实际方法选标准包——静默串版且无任何报警。这直接违反规划 §6「渲染方法与变体一致，全过才发」。须补产物级断言，如解包两 APK 的 pck 校验 `project.binary` 中 rendering_method 值不同且与变体对应（至少断言双包 pck 哈希不同 + 各自含目标方法字符串且不含对方，脚本字符串干扰需用 project.binary 段而非全包 grep）。同理规划 §6 的**包体 ≤150MB 无断言**（现仅 `ls -lh` 打印），一并补 `stat` 上限断言。
+
+### 错误（功能与规划/注释不符，应修）
+
+- **CR-72 湿地面接口未接线**：`wb.gd WB.set_wetness()` 已实现且注释称「供 weather 在过渡中逐帧调用」，但全仓无任何调用方；`weather.gd` 只改了地面覆盖层（`_cover_mat`）粗糙度。雨天地面本体（flat/flatcyl 批次）不降粗糙度、不压暗，G5 湿地面只剩覆盖层一层，注释与实际不符。要么 weather `_apply` 里按雨量调 `WB.set_wetness()`（注意标准版是否也启用需定版，现覆盖层湿感仅高画质版），要么改注释标注未接线。
+- **CR-73 新增材质 kind 无调用方，贴图白打包**：`wb.gd` 新增 asphalt/paving/plaza/metal 四个 kind，但 `campus.gd` 未改、道路/广场仍走 flat；asphalt/paving/plaza 三张 512 细节图被 preload 进包却从不显示（VRAM 约 0.5MB 浪费，双变体都带）。G2 本期实际生效的只有 wall/ground/roof。接线 campus 或移除 preload 二选一；`_mesh()` 对新 kind 回退 BoxMesh 本身无误。
+- **CR-74 高画质版贴图并非 ASTC**：规划 §1 表格定版高画质版 ASTC、标准版 ETC2，且 `LICENSES.md` 写「ASTC 兼容格式同规格」；实际 9 张新贴图 `.import` 均为 `compress/high_quality=false` + etc2 路径，按官方文档 `import_etc2_astc` 语义（低质量档 ETC2、高质量档才 ASTC 4×4）双变体都是 ETC2。功能无碍（Vulkan 设备普遍支持 ETC2），但与规划/登记不符，须改登记措辞或给高画质贴图开 high_quality 并验证双变体导入格式差异（注意导入缓存 key 不含渲染方法，两包共用同一导入产物，真要分格式需 CI 分开导入）。
+- **CR-75 高档 FXAA 与 MSAA 4x 叠加**：`quality_env.gd apply_quality` tier=2 无条件开 FXAA，而高档预设 aa_mode=2（MSAA 4x），双重抗锯齿纯增开销与糊感；中档分支已正确写了「已有 MSAA 不叠 FXAA」的逻辑，高档却没用。默认最高画质下这正是 Ace 5 冲 60 帧的直接浪费，tier=2 应同中档按 aa_mode 决定。
+- **CR-76 主角回退路径骨骼残留**：`player.gd _build_avatar_q()` 中 Q 模型实例化成功但无 AnimationPlayer 时 `inst.queue_free()`，`_skeleton` 仍指向将被释放的骨骼；随后 `_build_accessories()` 因 `_skeleton != null` 走 Q 版绑骨分支，书包挂到已释放实例上随之消失，程序化回退主角无书包（`_pack_sway` 释放后变 null，`_update_pack_sway` 有守卫不崩）。释放前应 `_skeleton = null`。NPC 侧同类路径用局部变量无此问题。
+- **CR-77 人物贴图规格未按变体分级**：规划 §3.5「高画质版贴图 1024、标准版 512」，实际双变体同包同贴图（主角 1024、NPC 512），标准版包体未因高画质涨包这一条守住了，但规格表述与实现不符，规划/IMPLEMENTED 应如实标注为未分级。
+
+### 风险（性能红线 / 兼容 / 观感）
+
+- **CR-78 默认最高画质的性能面**：用户定版首次启动默认高档（render_scale 1.0、MSAA 4x、阴影 700m、NPC 40、可视 600m），标准版对全部骁龙/天玑保底机同样默认高档，与规划 §6「标准版不退步」存在张力——低端机首启即可能发热/掉帧，靠用户手动切档兜底，设置入口明显性需真机确认。另：老用户存档里已持久化的 `quality_mode=3`（旧默认自动，任何一次保存都会落盘）升级后仍是自动，不会被新默认覆盖——符合「首次启动」字面要求，但与「默认最高效果」的预期可能不一致，需向用户明示。
+- **CR-79 标准版片元开销上升**：WB 墙面/地面/屋面/室内批次新增法线图，三平面映射下每像素采样从 albedo+roughness（同图）增至再加 normal 三路，且开各向异性过滤；sphere 批次新增加 wall 细节图三平面。Compatibility GLES3 保底机默认高档叠加 CR-78，帧率风险主要在标准版而非高画质版。玻璃 metallic 0.45→0.60、roughness 0.16→0.08，标准版无反射探针、环境反射源未显式设置，玻璃可能变暗/发镜面，需双变体同机位截图对照（现有 `docs/hq_*.png` 未标注渲染器，无法证明是 Mobile 实拍）。
+- **CR-80 反射探针刷新卡顿与接缝**：4 个探针在天气过渡结束、时段切换按钮、夜景截图时同时 `refresh_probes()`，每个 UPDATE_ONCE 需 6 面重渲场景，切换瞬间大概率掉帧（高画质版）；自动流逝昼夜不刷新探针，反射光照与时段逐渐脱节。探针 `ambient_mode`/`blend_distance` 未显式设置（默认环境环境光 + 1m 混合），盒体边缘（广场/操场盒界）可能出现亮度接缝。探针捕获时含 NPC/车辆等动态物，反射里会有静态鬼影（轻微）。
+- **CR-81 接触暗角与书包的绘制增量**：每 NPC 一份独立材质的透明圆盘（38m 内可见）+ 约 60% NPC 书包单网格投阴影，默认 40 NPC 下近景新增约十余个透明 draw call 与阴影投射者；量级可控，但与 CR-78/79 叠加后应在 Ace 5 真机以 FPS 窗核 60 帧目标（规划 §6 验收项，未验证）。NPC 接触影在 `_process` 不走分帧（40 人距离计算/帧，可忽略）；主角接触影下车时 `vehicle.gd/helicopter.gd` 直接写 `global_position` 不经 `teleport()`，`_contact_ground_y` 残留上车前高度，落地首帧圆盘可能错位一帧（地面多为 y=0，影响极小）。
+- **CR-82 变体显示与选包的回退语义**：设置页与更新选包都按**实际**渲染方法判定，高画质包在 Vulkan 不支持设备回退 OpenGL 时设置页显示「标准版（gl_compatibility）」、更新自动改选标准包——行为本身是期望的回退，但用户会以为自己装错了包，Release 选包指引未提这一条。`settings_panel.gd` 把 forward_plus 算高画质版、`update_checker.is_hq_variant()` 只认 mobile，桌面调试口径不一致（安卓无影响）。Release 若只有 -hq 包，标准版用户评分制仍会选中 -hq（回退选唯一包），与「标准版保底」预期相反，属边缘情形。
+- **CR-83 FileProvider 断言强度**：dex 断言是字节串 `Landroidx/core/content/FileProvider;` 存在性，引用该类的代码也能命中，不等价于类定义存在；`res/xml/file_paths.xml` 的内容（files-path updates/）无产物级断言（资源缺失时 aapt 链接会红，内容写错不会）。模板补丁全链路（install 模板→注入→不带 install 标志重导出→双包共用）未经 CI 实跑，`docs/ci-notes.md` 已如实标注未验证；若 androidx.core 不在模板传递依赖内，CI 会在 Verify 红灯而非发出坏包，属安全失败。`user://updates` 与 files-path 的对应关系、真机调起安装器仍待真机验证。
+- **CR-84 CI 断言小洞**：docs 截图不入包的正则仍是 `docs/m[0-9]_.*\.png`，新增 `docs/hq_*.png`（共约 1.7MB）不在断言覆盖内，目前靠 export_presets `exclude_filter="docs/*"` 兜底；exclude 失效时 hq 截图入包不会被拦。正则应放宽为 `docs/.*\.png`。同签名断言只比第一行 SHA-256 digest（单签名场景足够）。`quality_env.gd` 无 `.uid` 文件（仓库内另有脚本同样无 uid，CI `--import` 会生成，风险低，但新 class_name 文件建议随仓提交 uid 保持稳定）。
+- **CR-85 自定义档后期代理语义**：`apply_quality` 自定义模式以 shadow_level 代理后期档——自定义关阴影会连带关 Glow/探针/FXAA，自定义开高阴影则后期全开，与用户逐项调节的预期可能不符，设置页无说明。`set_backpack_suppressed()` 无调用方（驾驶整节点隐藏已覆盖），属预留接口，注释已说明。
+
+### 许可登记
+
+- 新增 9 张 PBR 贴图已在 `LICENSES.md` 登记为程序化自有生成，尺寸（detail 512²、normal 256²）与文件实测一致，法线 OpenGL 式与官方要求一致；但**生成脚本未入仓**（音效有 generate_audio.py 先例），溯源只能靠登记文字，建议补脚本或在登记中注明生成工具与参数。登记中「ASTC 兼容格式」措辞与实际不符（见 CR-74）。书包/接触暗角/粗糙度图均为运行时程序化生成，无第三方素材；`docs/hq_*.png` 为自有截图且被 exclude_filter 排除出包。未发现 QAL/禁再分发资产新增。
+
+### 已核对通过（无问题）
+
+- 双变体机制：同一 preset/包名/签名、构建时切 `rendering_method`+`.mobile` 两行并 grep 断言、trap 恢复 `project.godot`、高画质前清 Gradle 输出防 pck 沿用（意图正确，产物断言缺失见 CR-71）；workflow YAML 解析通过；Release 双 APK+SHA256SUMS+选包指引、artifact 双包齐全。
+- FileProvider：authorities 与 `update_checker.gd` 的 `pkg + ".fileprovider"` 一致，exported=false、grantUriPermissions、meta-data、REQUEST_INSTALL_PACKAGES 双保险（preset custom_permissions + manifest 注入 merger 去重）、未授权跳系统设置页、失败回退 shell_open/Release 页；`_install_apk` 新增空守卫无回归。
+- 更新选包评分制：双包并列时标准/高画质各选对包、与资产顺序无关、旧单包 Release 回退唯一包、SHA256 按包名匹配双行 SHA256SUMS（逻辑逐项验算通过）。
+- quality_env 分流：标准版基线逐项等于 v0.1.2 现值（曝光 0.92/饱和 0.88/对比 1.04/Glow 关/大气透视关），`sync_atmosphere` 标准版直接返回，天气/昼夜参数仍归 weather.gd；`apply_quality` 在 `settings.apply()` 之后调用且回前台重申，帧率五档/自定义逐项未被触碰；探针仅 mobile/forward_plus 创建，标准版零探针开销；Filmic 而非 AgX 的选型有官方依据。
+- 默认最高画质：新装/无存档默认 `quality_mode=2`，自动档保留为手动选项（老存档行为见 CR-78）；设置页显示「版本 · 变体（渲染方法）」。
+- 人物：脚底补偿主角 0.052m、NPC 男 0.056×缩放/女 0.046×缩放、Q 版 0.025m 与注释实测值自洽，Sprint 附加抬升平滑；书包绑 spine_03/torso、真实尺寸、弹簧晃动有传送/显隐重置与角度钳制，Q 版回滚与程序化回退均有书包；接触暗角双渲染器通用（不用 Decal）、距离渐隐、第一人称隐藏；粗糙度图生成有压缩贴图解压与失败回退；NPC 情侣/老师/团体/雨伞路径未被改动逻辑（仅材质参数与配件构建签名变化，调用点已同步）。
+- PBR 材质：只用双渲染器均支持的 StandardMaterial3D 基础属性（roughness/metallic/metallic_specular/normal），无 clearcoat/refraction 等 Compatibility 缺失特性；未知 kind 回退 box 参数；`set_wetness` 本身钳制与 finalize 前后调用均安全（未接线见 CR-72）。
+
+### 未验证（须 CI/真机，勿宣称已测）
+
+双变体 CI 实跑与双包实际渲染方法、FileProvider 真机调起安装器、双包互覆盖数据保留、Ace 5 高画质默认高档 60 帧与发热、标准版低端机默认高档帧率、Mobile 驱动兼容（天玑/老骁龙 Vulkan 花屏回退）、探针刷新掉帧幅度、玻璃/湿地面/夜景 Glow 双变体同机位观感。

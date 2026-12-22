@@ -3,6 +3,9 @@ extends Node3D
 ## 天气系统：大晴天/多云/雨天/下雪/打雷。切换平滑过渡（光照/雾/天空/粒子渐变约3秒）。
 ## 接口：setup(sun, env, sky_material) 后 set_weather("sunny"/"cloudy"/"rain"/"snow"/"storm")；
 ## set_target(player) 让雨雪粒子跟随玩家；set_quality(0/1/2) 缩放粒子数量。
+## v0.2.0：set_quality_env(QualityEnv) 后每帧把插值后的日照/雾密度/雨雪量/
+## 夜色同步给高画质环境（雾大气透视/曝光/饱和/Glow/探针，标准版无-op），
+## 雨天湿感起步（覆盖层降粗糙度+探针反射增强；地面材质本体归 wb.gd 不在此改）。
 ## 默认大晴天，持久化在 GameSettings.weather。设置页与游戏内快捷按钮在 M3 集成。
 
 signal weather_changed(name: String)
@@ -26,6 +29,8 @@ var time_sky_dark: float = 0.0 # 0=白天 1=深夜
 var _sun: DirectionalLight3D
 var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
+var _quality_env: QualityEnv ## v0.2.0 高画质环境同步（可为 null，标准版内部无-op）
+var _probe_refresh_pending: bool = false ## 天气过渡结束后再重采探针，避免采到中间态
 var _target: Node3D
 var _indoor: bool = false ## CR-27 室内关雨雪粒子(集成方按建筑 AABB 判定后注入)
 var _quality: int = 1
@@ -79,6 +84,10 @@ func setup(sun: DirectionalLight3D, env: Environment, sky_mat: ProceduralSkyMate
 func set_target(t: Node3D) -> void:
 	_target = t
 
+## v0.2.0 注入高画质环境（main.gd 在 setup 后调用）；不注入时行为与旧版一致。
+func set_quality_env(q: QualityEnv) -> void:
+	_quality_env = q
+
 ## CR-27 室内开关:室内停雨雪发射(已落粒子自然消散),雾/光照照常。
 func set_indoor(indoor: bool) -> void:
 	_indoor = indoor
@@ -93,6 +102,7 @@ func set_weather(name: String) -> void:
 	current = name
 	_to = PARAMS[name].duplicate()
 	_blend = 0.0
+	_probe_refresh_pending = true # 过渡完成（约3秒）后探针按新天气重采
 	weather_changed.emit(name)
 	# v0.1.2 雪人:下雪生成(每次随机),切走消失
 	if name == "snow":
@@ -123,6 +133,10 @@ func _process(delta: float) -> void:
 	if _blend < 1.0:
 		_blend = minf(1.0, _blend + delta / 3.0)
 		_apply(_lerp_params(_from, _to, smoothstep(0.0, 1.0, _blend)))
+		if _blend >= 1.0 and _probe_refresh_pending:
+			_probe_refresh_pending = false
+			if _quality_env != null:
+				_quality_env.refresh_probes()
 	else:
 		_apply(_to) # 昼夜缩放每帧叠加
 	if _target != null:
@@ -165,6 +179,23 @@ func _apply(p: Array) -> void:
 	cover.a = float(p[10])
 	_cover_mat.albedo_color = cover
 	_ground_cover.visible = cover.a > 0.01
+	# v0.2.0 雨天湿感起步（仅高画质版，标准版覆盖层参数保持原样）：
+	# 雨越大覆盖层越光滑反光（粗糙度 0.25→0.08、微金属感吃探针反射），
+	# 积雪则变哑光。地面材质本体的湿润降粗糙度归材质 Agent（wb.gd）。
+	if _quality_env != null and _quality_env.is_high_quality:
+		var wet := clampf(float(p[7]), 0.0, 1.0)
+		var snow_amt := clampf(float(p[8]), 0.0, 1.0)
+		_cover_mat.roughness = lerpf(0.25, 0.08, wet) if wet > 0.01 \
+			else lerpf(0.25, 0.60, snow_amt)
+		_cover_mat.metallic = 0.05 * wet
+		WB.set_wetness(wet) # CR-72 地面材质本体湿润接线（雪天 wet=0 自动恢复）
+	else:
+		WB.set_wetness(clampf(float(p[7]), 0.0, 1.0))
+	# 同步雾/曝光/饱和/Glow/探针到高画质环境（标准版内部直接返回）。
+	# 放在天空色写回之后：QualityEnv 向深蓝压天空色不会逐帧累积。
+	if _quality_env != null:
+		_quality_env.sync_atmosphere(float(p[0]), float(p[3]),
+			float(p[7]), float(p[8]), time_sky_dark)
 
 func _make_particles(is_rain: bool) -> GPUParticles3D:
 	var gp := GPUParticles3D.new()

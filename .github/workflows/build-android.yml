@@ -1,9 +1,15 @@
 name: Build Android APK
 
-# 曹县校园探索 — Godot 4.5.1 + Gradle 云端构建（M5 定版）
+# 曹县校园探索 — Godot 4.5.1 + Gradle 云端构建（M5 定版，v0.2.0 双变体）
 # 缓存策略（用户要求提升构建速度）：Godot 引擎+导出模板、Android SDK/NDK、
 # Gradle 依赖/构建缓存、工程导入缓存均用 actions/cache，key 按工具版本+
 # 配置哈希；首次构建下载工具较慢，后续命中缓存跳过下载与大部分编译。
+# 双变体（docs/high-quality-characters-plan.md §1）：同一代码同一 preset
+# 同包名同签名，构建时切换 project.godot 的 rendering_method 两行——
+# 标准版 gl_compatibility（Compatibility GLES3 保底）出
+# CaoxianCampus-v<版本>-arm64.apk，高画质版 mobile（Mobile Vulkan）出
+# CaoxianCampus-v<版本>-arm64-hq.apk；Release 并列双 APK + SHA256SUMS，
+# 游戏内更新按当前渲染方法选包（scripts/systems/update_checker.gd）。
 
 on:
   push:
@@ -188,7 +194,7 @@ jobs:
           sed -i "s|^version/name=.*|version/name=\"${{ steps.ver.outputs.version }}\"|" export_presets.cfg
           sed -i "s|^version/code=.*|version/code=${{ steps.ver.outputs.code }}|" export_presets.cfg
 
-      - name: Export APK (Gradle)
+      - name: Export APKs (Gradle, dual variant)
         shell: bash
         env:
           GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ runner.temp }}/signing/release.keystore
@@ -199,48 +205,185 @@ jobs:
           export ANDROID_HOME="$HOME/android-sdk"
           unset ANDROID_SDK_ROOT
           GODOT="$HOME/godot/Godot_v${GODOT_RELEASE}_linux.x86_64"
+          VERSION="${{ steps.ver.outputs.version }}"
           mkdir -p build
+          # 双变体只切换 project.godot 渲染方法两行（官方文档
+          # class_projectsettings: rendering/renderer/rendering_method[.mobile]；
+          # .mobile 为移动端覆盖，两行同值保证安卓实际生效值与变体一致）。
+          # 先备份原行，结束/失败都恢复，工作区不留改动、缓存 key 不受影响。
+          cp project.godot /tmp/project.godot.orig
+          trap 'cp /tmp/project.godot.orig project.godot' EXIT
+          set_rendering_method() {
+            local method="$1"
+            sed -i "s|^renderer/rendering_method=.*|renderer/rendering_method=\"${method}\"|" project.godot
+            sed -i "s|^renderer/rendering_method\.mobile=.*|renderer/rendering_method.mobile=\"${method}\"|" project.godot
+            # 断言：两行各恰一处且等于目标值，切换失败立即红，不出串版包
+            [ "$(grep -c "^renderer/rendering_method=\"${method}\"$" project.godot)" = 1 ] \
+              || { echo "::error::rendering_method 未切到 ${method}"; exit 1; }
+            [ "$(grep -c "^renderer/rendering_method\.mobile=\"${method}\"$" project.godot)" = 1 ] \
+              || { echo "::error::rendering_method.mobile 未切到 ${method}"; exit 1; }
+            echo "渲染方法已切到 ${method}："
+            grep -E '^renderer/rendering_method' project.godot
+          }
+          # 标准版首导出：Compatibility（OpenGL ES 3.0）保底。
+          # --install-android-build-template 须与 export 连用（godot --help），
+          # 此步同时把 Gradle 模板装入 android/build（官方文档
+          # tutorials/export/android_gradle_build：模板在 res://android/build，
+          # 改模板文件即改构建）。首导出产物随后被打过补丁的重导出覆盖。
+          set_rendering_method "gl_compatibility"
           "$GODOT" --headless --path . --install-android-build-template \
-            --export-release "Android" "build/CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64.apk"
+            --export-release "Android" "build/CaoxianCampus-v${VERSION}-arm64.apk"
+          # FileProvider 补丁（游戏内更新调起系统安装器，v0.2.0）：
+          # 给模板 AndroidManifest 注入 provider + REQUEST_INSTALL_PACKAGES
+          # （preset custom_permissions 已声明该权限，此处双保险，merger 去重），
+          # 并写 res/xml/file_paths.xml 指向 user://updates（files/updates）。
+          # 文本插入不重写 manifest，幂等；authorities 与 update_checker.gd
+          # 的 pkg + ".fileprovider" 一致。双变体共用同一模板，故都带。
+          python3 - <<'PYEOF'
+          import os, pathlib, sys
+          manifest = pathlib.Path("android/build/src/main/AndroidManifest.xml")
+          if not manifest.is_file():
+              sys.exit(f"::error::模板 manifest 不存在: {manifest}")
+          text = manifest.read_text(encoding="utf-8")
+          pkg = os.environ["PACKAGE_NAME"]
+          if "androidx.core.content.FileProvider" not in text:
+              provider = (
+                  '        <provider\n'
+                  '            android:name="androidx.core.content.FileProvider"\n'
+                  f'            android:authorities="{pkg}.fileprovider"\n'
+                  '            android:exported="false"\n'
+                  '            android:grantUriPermissions="true">\n'
+                  '            <meta-data\n'
+                  '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+                  '                android:resource="@xml/file_paths" />\n'
+                  '        </provider>\n'
+              )
+              if "</application>" not in text:
+                  sys.exit("::error::manifest 无 </application>，无法注入 provider")
+              text = text.replace("</application>", provider + "    </application>", 1)
+          if "android.permission.REQUEST_INSTALL_PACKAGES" not in text:
+              idx = text.index(">", text.index("<manifest")) + 1
+              text = (text[:idx]
+                      + '\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+                      + text[idx:])
+          manifest.write_text(text, encoding="utf-8")
+          assert text.count("androidx.core.content.FileProvider") == 1
+          assert f"{pkg}.fileprovider" in text
+          xml_dir = pathlib.Path("android/build/src/main/res/xml")
+          xml_dir.mkdir(parents=True, exist_ok=True)
+          (xml_dir / "file_paths.xml").write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<paths>\n'
+              '    <files-path name="updates" path="updates/" />\n'
+              '</paths>\n', encoding="utf-8")
+          print("FileProvider 补丁已注入模板 manifest + res/xml/file_paths.xml")
+          PYEOF
+          # 重导出标准版（不带 install 标志，避免重装模板冲掉补丁；
+          # Gradle 增量只重打包 manifest/资源变更）
+          "$GODOT" --headless --path . \
+            --export-release "Android" "build/CaoxianCampus-v${VERSION}-arm64.apk"
+          # 高画质版：Mobile（Vulkan），同一已打补丁模板。
+          # 只清 Gradle 输出 android/build/build 防增量沿用标准版 pck，
+          # 模板源码（含 FileProvider 补丁）保留；同 preset 同签名可互覆盖。
+          set_rendering_method "mobile"
+          rm -rf android/build/build
+          "$GODOT" --headless --path . \
+            --export-release "Android" "build/CaoxianCampus-v${VERSION}-arm64-hq.apk"
           ls -lh build/
 
-      - name: Verify APK (assertions)
+      - name: Verify APKs (assertions, both variants)
         shell: bash
         run: |
           set -euo pipefail
-          APK="build/CaoxianCampus-v${{ steps.ver.outputs.version }}-arm64.apk"
+          VERSION="${{ steps.ver.outputs.version }}"
+          CODE="${{ steps.ver.outputs.code }}"
+          APK_STD="build/CaoxianCampus-v${VERSION}-arm64.apk"
+          APK_HQ="build/CaoxianCampus-v${VERSION}-arm64-hq.apk"
           BT="$HOME/android-sdk/build-tools/${ANDROID_BUILD_TOOLS}"
           NDK="$HOME/android-sdk/ndk/${ANDROID_NDK}"
-          test -f "$APK"
-          "$BT/apksigner" verify --verbose "$APK"
-          BADGING="$("$BT/aapt2" dump badging "$APK")"
-          echo "$BADGING" | head -5
-          echo "$BADGING" | grep -q "package: name='${PACKAGE_NAME}'" || { echo "::error::包名不符"; exit 1; }
-          echo "$BADGING" | grep -q "versionName='${{ steps.ver.outputs.version }}'" || { echo "::error::版本不符"; exit 1; }
-          echo "$BADGING" | grep -q "minSdkVersion:'31'" || { echo "::error::minSdk 不是 31"; exit 1; }
-          echo "$BADGING" | grep -q "targetSdkVersion:'35'" || { echo "::error::targetSdk 不是 35"; exit 1; }
-          echo "$BADGING" | grep -q "native-code: 'arm64-v8a'" || { echo "::error::不是仅 arm64-v8a"; exit 1; }
-          "$BT/aapt2" dump permissions "$APK" | grep -q "android.permission.INTERNET" \
-            || { echo "::error::缺 INTERNET 权限"; exit 1; }
-          unzip -l "$APK" > /tmp/apk-list.txt
-          grep -q "log_config.cfg" /tmp/apk-list.txt || { echo "::error::log_config.cfg 未入包"; exit 1; }
-          if grep -qE "docs/m[0-9]_.*\.png" /tmp/apk-list.txt; then
-            echo "::error::docs 截图被打入 APK"; exit 1
-          fi
-          mkdir -p /tmp/apk-so && unzip -qo "$APK" "lib/*" -d /tmp/apk-so || true
           OBJDUMP="$(find "$NDK" -name llvm-objdump -path "*linux-x86_64*" | head -1)"
-          FAIL=0
-          for so in $(find /tmp/apk-so -name "*.so"); do
-            echo "== $so"
-            "$OBJDUMP" -p "$so" | grep LOAD
-            if "$OBJDUMP" -p "$so" | grep LOAD | grep -qvE "align 2\*\*(1[4-9]|[2-9][0-9])"; then
-              echo "::error::$so ELF LOAD 对齐不足 16KB"; FAIL=1
+          # 双变体同一套断言（原单包断言全保留 + versionCode）：
+          # 签名有效、包名、versionName/Code、minSdk31、target35、仅 arm64、
+          # INTERNET/REQUEST_INSTALL_PACKAGES 权限、FileProvider
+          # （manifest provider/authorities/meta-data + dex 类存在）、
+          # log_config 入包、docs 截图不入包、16KB ELF 对齐、
+          # zipalign -P 16。任一变体任一项不过，构建失败不发布。
+          verify_apk() {
+            local apk="$1" label="$2"
+            echo "===== 校验 ${label}：${apk} ====="
+            test -f "$apk"
+            "$BT/apksigner" verify --verbose "$apk"
+            local badging
+            badging="$("$BT/aapt2" dump badging "$apk")"
+            echo "$badging" | head -5
+            echo "$badging" | grep -q "package: name='${PACKAGE_NAME}'" || { echo "::error::${label} 包名不符"; return 1; }
+            echo "$badging" | grep -q "versionCode='${CODE}'" || { echo "::error::${label} versionCode 不符"; return 1; }
+            echo "$badging" | grep -q "versionName='${VERSION}'" || { echo "::error::${label} versionName 不符"; return 1; }
+            echo "$badging" | grep -q "minSdkVersion:'31'" || { echo "::error::${label} minSdk 不是 31"; return 1; }
+            echo "$badging" | grep -q "targetSdkVersion:'35'" || { echo "::error::${label} targetSdk 不是 35"; return 1; }
+            echo "$badging" | grep -q "native-code: 'arm64-v8a'" || { echo "::error::${label} 不是仅 arm64-v8a"; return 1; }
+            "$BT/aapt2" dump permissions "$apk" | grep -q "android.permission.INTERNET" \
+              || { echo "::error::${label} 缺 INTERNET 权限"; return 1; }
+            "$BT/aapt2" dump permissions "$apk" | grep -q "android.permission.REQUEST_INSTALL_PACKAGES" \
+              || { echo "::error::${label} 缺 REQUEST_INSTALL_PACKAGES 权限"; return 1; }
+            # FileProvider 断言：manifest 含 provider/authorities/meta-data，
+            # 且 dex 内确有 androidx FileProvider 类（缺类启动即崩，必须拦）
+            local manifest_dump
+            manifest_dump="$("$BT/aapt2" dump xmltree "$apk" --file AndroidManifest.xml)"
+            echo "$manifest_dump" | grep -q "androidx.core.content.FileProvider" \
+              || { echo "::error::${label} manifest 缺 FileProvider"; return 1; }
+            echo "$manifest_dump" | grep -q "${PACKAGE_NAME}.fileprovider" \
+              || { echo "::error::${label} FileProvider authorities 不符"; return 1; }
+            echo "$manifest_dump" | grep -q "android.support.FILE_PROVIDER_PATHS" \
+              || { echo "::error::${label} manifest 缺 FILE_PROVIDER_PATHS meta-data"; return 1; }
+            python3 - "$apk" <<'PYEOF' || { echo "::error::${label} dex 缺 FileProvider 类"; return 1; }
+          import sys, zipfile
+          needle = b"Landroidx/core/content/FileProvider;"
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              dexes = [n for n in z.namelist() if n.endswith(".dex")]
+              assert any(needle in z.read(n) for n in dexes), "FileProvider not in dex"
+          print("dex FileProvider 类存在")
+          PYEOF
+            local list="/tmp/apk-list-${label}.txt" sodir="/tmp/apk-so-${label}"
+            unzip -l "$apk" > "$list"
+            grep -q "log_config.cfg" "$list" || { echo "::error::${label} log_config.cfg 未入包"; return 1; }
+            if grep -qE "docs/m[0-9]_.*\.png" "$list"; then
+              echo "::error::${label} docs 截图被打入 APK"; return 1
             fi
+            rm -rf "$sodir" && mkdir -p "$sodir"
+            unzip -qo "$apk" "lib/*" -d "$sodir" || true
+            local fail=0 so
+            for so in $(find "$sodir" -name "*.so"); do
+              echo "== $so"
+              "$OBJDUMP" -p "$so" | grep LOAD
+              if "$OBJDUMP" -p "$so" | grep LOAD | grep -qvE "align 2\*\*(1[4-9]|[2-9][0-9])"; then
+                echo "::error::${label} $so ELF LOAD 对齐不足 16KB"; fail=1
+              fi
+            done
+            [ "$fail" = 0 ] || return 1
+            "$BT/zipalign" -c -P 16 -v 4 "$apk" | tail -3
+            ls -lh "$apk"
+          }
+          # CR-71 双变体必须确实不同（防增量沿用静默出两个相同标准版）+ 包体上限 150MB
+          SHA_STD="$(sha256sum "$APK_STD" | cut -d' ' -f1)"
+          SHA_HQ="$(sha256sum "$APK_HQ" | cut -d' ' -f1)"
+          [ "$SHA_STD" != "$SHA_HQ" ] || { echo "::error::双变体 APK 完全相同，渲染方法切换未生效"; exit 1; }
+          for apk in "$APK_STD" "$APK_HQ"; do
+            SZ=$(stat -c%s "$apk"); echo "$apk size=$SZ"
+            [ "$SZ" -le 157286400 ] || { echo "::error::$apk 超过 150MB 上限"; exit 1; }
           done
-          [ "$FAIL" = 0 ] || exit 1
-          "$BT/zipalign" -c -P 16 -v 4 "$APK" | tail -3
+          verify_apk "$APK_STD" "standard"
+          verify_apk "$APK_HQ" "hq"
+          # 同签名断言：两变体证书 SHA-256 指纹必须一致，才能互相覆盖升级
+          CERT_STD="$("$BT/apksigner" verify --print-certs "$APK_STD" | grep -i "SHA-256 digest" | head -1)"
+          CERT_HQ="$("$BT/apksigner" verify --print-certs "$APK_HQ" | grep -i "SHA-256 digest" | head -1)"
+          echo "标准版证书：$CERT_STD"
+          echo "高画质版证书：$CERT_HQ"
+          [ -n "$CERT_STD" ] && [ "$CERT_STD" = "$CERT_HQ" ] \
+            || { echo "::error::双变体签名证书不一致"; exit 1; }
           (cd build && sha256sum *.apk | tee SHA256SUMS)
-          ls -lh "$APK"
+          [ "$(wc -l < build/SHA256SUMS)" = 2 ] \
+            || { echo "::error::SHA256SUMS 应含双 APK 两行"; exit 1; }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -270,7 +413,14 @@ jobs:
           {
             echo ""
             echo "---"
-            echo "APK：arm64-v8a，Android 12+（minSdk 31 / targetSdk 35），骁龙/天玑适配，Compatibility GLES3。"
+            echo "双版本同包名同签名，可互相覆盖安装、数据保留；均为 arm64-v8a，Android 12+（minSdk 31 / targetSdk 35）。"
+            echo ""
+            echo "选包指引："
+            echo "- 标准版 CaoxianCampus-v${VERSION}-arm64.apk：Compatibility（OpenGL ES 3.0），全部骁龙/天玑保底，不确定就装这个。"
+            echo "- 高画质版 CaoxianCampus-v${VERSION}-arm64-hq.apk：Mobile（Vulkan）高画质，适合骁龙 8 系 / 天玑 9000 系等中高端机型。"
+            echo "- 高画质版若闪退/花屏/阴影异常，装标准版覆盖安装即可回退（同包名同签名，无需卸载、数据保留）。"
+            echo "- 游戏内更新会自动按当前版本选包下载，无需手动区分。"
+            echo ""
             echo "SHA256 见 SHA256SUMS。真机表现待验证。"
           } >> /tmp/release-notes.md
           if gh release view "v$VERSION" >/dev/null 2>&1; then

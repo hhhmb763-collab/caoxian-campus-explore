@@ -22,6 +22,15 @@ extends Node3D
 ## （Walk/Walk_Formal/Jog_Fwd/Sprint/Idle/Idle_Talking/Sitting_Idle/
 ## Sitting_Talking/Driving/Jump*，去手指骨、15fps），全体 NPC 共享一份。
 ## route 点 y 应为 0（地面），行走时 y 固定 0。无碰撞体（不挡玩家）。
+## G6 高画质配合（v0.2.0）：人物材质 PBR 化——由校服贴图颜色分类运行时生成
+## 粗糙度贴图（皮肤约 0.52 / 布料约 0.84~0.92 / 深色鞋裤约 0.78，头发独立
+## 材质 0.48），雨天整体乘 0.78 变湿润；脚下接触暗角圆盘（径向渐变贴图，
+## Decal 在 Compatibility 不支持故用双渲染器通用圆盘，官方 using_decals.rst
+## blob shadow 替代法），>38m 隐藏、28~38m 渐隐，雨/夜降低强度。
+## 书包（v0.2.0 修复）：真实比例程序化建模（包体/前袋/侧袋/肩带/拉链/
+## 提手/水壶，合并单网格顶点色，配色随校服），BoneAttachment3D 绑
+## spine_03（胸部）随走跑动画运动，弹簧延迟次级晃动（≤~4°）；旧版单盒
+## 挂模型根固定不动已废弃。Q 版回滚同样绑 torso 骨且保持真实尺寸。
 
 const REALISTIC_PATHS: Array[String] = [
 	"res://assets/models/quaternius_character_male.glb",
@@ -121,8 +130,13 @@ static var _box_mesh: BoxMesh
 static var _sphere_mesh: SphereMesh
 static var _uniform_meshes: Dictionary = {} # Q 版换色缓存 "模型_校服" -> ArrayMesh
 static var _weather_name: String = "sunny"
+static var _contact_mesh: QuadMesh
+static var _contact_tex: Texture2D
+static var _contact_base_alpha: float = 0.34 # 由天气/夜晚刷新（AnimalManager）
+static var _wet_factor: float = 1.0
 static var _manager: Node3D # AnimalManager（兼天气监听）
 static var _frame: int = 0
+static var _pack_mat: StandardMaterial3D # 书包顶点色材质（全体共享）
 
 var _idx: int = -1
 var _role: int = ROLE_STUDENT
@@ -166,6 +180,18 @@ var _umbrella_up: bool = false
 # 分帧
 var _accum: float = 0.0
 var _dist_cam: float = 0.0
+var _contact: MeshInstance3D # 脚下接触暗角圆盘
+var _contact_mat: StandardMaterial3D
+# 书包次级晃动（弹簧延迟）：_pack_sway 为肩高枢轴，角度/角速度为弹簧状态
+var _pack_base: Node3D
+var _pack_sway: Node3D
+var _pack_angle := Vector2.ZERO # x=前后倾 z=左右倾（弧度）
+var _pack_ang_vel := Vector2.ZERO
+var _pack_y: float = 0.0
+var _pack_y_vel: float = 0.0
+var _pack_prev_pos := Vector3.ZERO
+var _pack_prev_vel := Vector3.ZERO
+var _pack_prev_valid: bool = false
 
 static func character_model() -> String:
 	var v := str(ProjectSettings.get_setting("characters/model", "realistic")).strip_edges().to_lower()
@@ -186,24 +212,133 @@ static func _shared_sphere() -> SphereMesh:
 		_sphere_mesh.rings = 8
 	return _sphere_mesh
 
-static func _mat(color: Color) -> StandardMaterial3D:
-	if _mat_cache.has(color):
-		return _mat_cache[color]
+static func _mat(color: Color, roughness: float = 0.88) -> StandardMaterial3D:
+	var key := "%s_%.2f" % [color.to_html(), roughness]
+	if _mat_cache.has(key):
+		return _mat_cache[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
-	m.roughness = 0.88
-	_mat_cache[color] = m
+	m.roughness = roughness
+	m.metallic_specular = 0.45
+	_mat_cache[key] = m
 	return m
 
+## G6 PBR 校服材质：单贴图含皮肤+校服，按颜色分类生成粗糙度贴图分区
+## （皮肤低粗糙有光泽、布料高粗糙、深色鞋裤居中），双渲染器通用参数。
 static func _uniform_material(sex: int, uniform: int) -> StandardMaterial3D:
 	var path: String = UNIFORM_TEXTURES[sex][clampi(uniform, 0, 2)]
 	if _tex_mat_cache.has(path):
 		return _tex_mat_cache[path]
 	var m := StandardMaterial3D.new()
 	m.albedo_texture = load(path)
-	m.roughness = 0.85
+	m.metallic = 0.0
+	m.metallic_specular = 0.42 # 皮肤/布料电介质高光，避免塑料感
+	m.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
+	m.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	var rough := _roughness_texture(m.albedo_texture, 128)
+	if rough != null:
+		m.roughness = _wet_factor # 贴图值为绝对粗糙度，roughness 作乘数（雨天调湿）
+		m.roughness_texture = rough
+		m.set_meta("base_roughness", 1.0)
+	else: # 贴图不可读（压缩格式异常）回退旧参数，不退步不报错
+		m.roughness = 0.85 * _wet_factor
+		m.set_meta("base_roughness", 0.85)
 	_tex_mat_cache[path] = m
 	return m
+
+## 由 albedo 颜色近似分区生成粗糙度贴图（128² 低频足够，全体共享缓存）。
+## 皮肤色簇约 (0.63,0.38,0.25)：g/r 0.5~0.88 且 r>g>b；红校服 g/r≈0.17 不误判。
+static func _roughness_texture(albedo: Texture2D, size: int) -> Texture2D:
+	if albedo == null:
+		return null
+	var img := albedo.get_image()
+	if img == null or img.is_empty():
+		return null
+	img = img.duplicate() as Image
+	if img.is_compressed() and img.decompress() != OK:
+		return null
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	img.resize(size, size, Image.INTERPOLATE_BILINEAR)
+	var out := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	for y in size:
+		for x in size:
+			var c := img.get_pixel(x, y)
+			var lum := c.r * 0.299 + c.g * 0.587 + c.b * 0.114
+			var sat := maxf(c.r, maxf(c.g, c.b)) - minf(c.r, minf(c.g, c.b))
+			var rough := 0.88 # 布料默认
+			if lum > 0.80:
+				rough = 0.80 # 白校服/白鞋略光滑
+			elif sat > 0.28:
+				rough = 0.84 # 红/蓝校服
+			elif lum < 0.18:
+				rough = 0.78 # 深色鞋裤皮革感
+			elif lum < 0.32 and sat < 0.10:
+				rough = 0.92 # 灰黑长裤最哑光
+			if c.r > 0.35 and c.r > c.g and c.g > c.b:
+				var gr := c.g / c.r
+				var br := c.b / c.r
+				var skin := smoothstep(0.44, 0.58, gr) * (1.0 - smoothstep(0.86, 0.96, gr)) \
+						* smoothstep(0.20, 0.34, br) * (1.0 - smoothstep(0.72, 0.86, br))
+				rough = lerpf(rough, 0.52, skin) # 皮肤
+			out.set_pixel(x, y, Color(rough, rough, rough, 1.0))
+	out.generate_mipmaps()
+	return ImageTexture.create_from_image(out)
+
+## 雨天衣物变湿：粗糙度乘数整体降低（皮肤/布料同步），晴天恢复。
+static func _apply_wet(weather_name: String) -> void:
+	var factor := 1.0
+	if weather_name == "rain" or weather_name == "storm":
+		factor = 0.78
+	elif weather_name == "snow":
+		factor = 0.92
+	_wet_factor = factor
+	for path in _tex_mat_cache:
+		var m := _tex_mat_cache[path] as StandardMaterial3D
+		m.roughness = float(m.get_meta("base_roughness", 1.0)) * factor
+
+## 接触暗角强度：晴天最实，雨天地面已暗、夜晚光照弱，均降低避免黑斑。
+static func _refresh_contact_alpha(weather_name: String, night: float) -> void:
+	var base := 0.34
+	match weather_name:
+		"cloudy": base = 0.30
+		"rain": base = 0.22
+		"storm": base = 0.20
+		"snow": base = 0.26
+	_contact_base_alpha = lerpf(base, 0.15, clampf(night, 0.0, 1.0))
+
+## 脚下接触暗角圆盘：共享径向渐变贴图+QuadMesh（FACE_Y 贴地），每人一份
+## 材质以便按距离渐隐；无光照黑 alpha 叠加，不投射/不接收阴影。
+func _make_contact_disc() -> MeshInstance3D:
+	if _contact_mesh == null:
+		_contact_mesh = QuadMesh.new()
+		_contact_mesh.orientation = QuadMesh.FACE_Y
+		_contact_mesh.size = Vector2(0.80, 1.00) # 椭圆，前后略长于左右
+		var img := Image.create(128, 128, false, Image.FORMAT_RGBA8)
+		for y in 128:
+			for x in 128:
+				var d := Vector2(float(x) - 63.5, float(y) - 63.5).length() / 63.5
+				var a := pow(clampf(1.0 - d, 0.0, 1.0), 1.7)
+				img.set_pixel(x, y, Color(0.02, 0.02, 0.03, a))
+		img.generate_mipmaps()
+		_contact_tex = ImageTexture.create_from_image(img)
+	_contact_mat = StandardMaterial3D.new()
+	_contact_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_contact_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_contact_mat.albedo_texture = _contact_tex
+	_contact_mat.albedo_color = Color(1, 1, 1, _contact_base_alpha)
+	_contact_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_contact_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_contact_mat.render_priority = 1
+	var mi := MeshInstance3D.new()
+	mi.name = "ContactShadow"
+	mi.mesh = _contact_mesh
+	mi.material_override = _contact_mat
+	mi.position.y = 0.035 # 略高于地面防 z-fighting
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	return mi
 
 static func _load_scene(path: String) -> PackedScene:
 	if _model_scenes.has(path):
@@ -369,6 +504,11 @@ func _build() -> void:
 	_umbrella = null
 	_umbrella_up = false
 	_bubble = null
+	_pack_base = null
+	_pack_sway = null
+	_pack_prev_valid = false
+	_contact = null
+	_contact_mat = null
 	_realistic = character_model() != "q"
 	var variant: int = absi(_idx * 5 + 2) % 12
 	if _realistic and _build_realistic(variant):
@@ -378,6 +518,8 @@ func _build() -> void:
 	else:
 		_realistic = false
 		_build_procedural(variant)
+	_contact = _make_contact_disc() # G6 脚下接触暗角（真实/Q版/回退全有）
+	add_child(_contact)
 	if _kind != KIND_SINGLE:
 		_bubble = _make_bubble(Vector3(0, 2.05, 0), 0.0040)
 		add_child(_bubble)
@@ -397,12 +539,12 @@ static func _make_bubble(pos: Vector3, pixel: float) -> Label3D:
 	return l
 
 func _part(parent: Node3D, mesh: Mesh, pos: Vector3, size: Vector3, color: Color,
-		shadow: bool = false) -> MeshInstance3D:
+		shadow: bool = false, roughness: float = 0.88) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.position = pos
 	mi.scale = size
-	mi.material_override = _mat(color)
+	mi.material_override = _mat(color, roughness)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
@@ -421,6 +563,10 @@ func _build_realistic(variant: int) -> bool:
 	if _role == ROLE_TEACHER:
 		base_scale += 0.035
 	inst.scale = Vector3.ONE * base_scale * (0.98 + float(variant % 5) * 0.01)
+	# 脚底校准（v0.2.0，与主角同因）：实测蒙皮鞋底 Idle/Walk/Jog 低于原点
+	# 男约 0.056×缩放、女约 0.046×缩放（动画根下沉），抬升模型贴地；
+	# NPC 无 Sprint，Jog 下沉与 Walk 相当，无需附加抬升。
+	inst.position.y = (0.056 if _sex == 0 else 0.046) * inst.scale.x
 	add_child(inst)
 	var skeleton: Skeleton3D = null
 	var stack: Array = [inst]
@@ -446,7 +592,7 @@ func _build_realistic(variant: int) -> bool:
 	_anim_player.add_animation_library("", lib)
 	if skeleton != null:
 		_build_hair(skeleton, variant)
-	_build_accessories(variant)
+	_build_accessories(variant, skeleton, inst.scale.x)
 	_play_anim(_idle_anim())
 	if _anim_player.has_animation("Walk"):
 		_anim_player.seek(fmod(absf(_phase) * 0.37, 1.33), true) # 步态相位错开
@@ -463,31 +609,206 @@ func _build_hair(skeleton: Skeleton3D, variant: int) -> void:
 	skeleton.add_child(attach)
 	var sph := _shared_sphere()
 	# Head 骨原点约在下巴上方，头顶约 +0.21；发盖罩住头顶/后脑，露出脸
-	_part(attach, sph, Vector3(0, 0.13, -0.002), Vector3(0.21, 0.19, 0.24), hair)
+	_part(attach, sph, Vector3(0, 0.13, -0.002), Vector3(0.21, 0.19, 0.24), hair, false, 0.48)
 	if _sex == 1:
 		if _role == ROLE_TEACHER:
-			_part(attach, sph, Vector3(0, 0.17, -0.10), Vector3(0.11, 0.11, 0.11), hair) # 发髻
+			_part(attach, sph, Vector3(0, 0.17, -0.10), Vector3(0.11, 0.11, 0.11), hair, false, 0.48) # 发髻
 		else:
 			_part(attach, _shared_box(), Vector3(0, -0.10, -0.105),
-				Vector3(0.175, 0.40, 0.055), hair) # 长发后片
+				Vector3(0.175, 0.40, 0.055), hair, false, 0.48) # 长发后片
 
-## 书包（约 60% 学生）/ 老师书本，与模型根同层（躯干摆动幅度小，不穿帮）。
-func _build_accessories(variant: int) -> void:
+## 书包（约 60% 学生）/ 老师书本：绑脊柱骨骼随动画运动（v0.2.0）。
+## 旧版挂模型根（self）固定不动、单盒 Q 版感，已改为真实比例建模 +
+## BoneAttachment3D(spine_03) + 弹簧次级晃动，见 _spine_base/_update_pack_sway。
+func _build_accessories(variant: int, skeleton: Skeleton3D, model_scale: float) -> void:
 	if _role == ROLE_TEACHER:
 		var book_colors: Array[Color] = [Color.html("#7a2020"), Color.html("#274b73"),
 			Color.html("#2e4f43")]
-		var book := _part(self, _shared_box(), Vector3(0.30, 1.00, 0.05),
-			Vector3(0.05, 0.32, 0.24), book_colors[variant % book_colors.size()])
+		var base := _spine_base(skeleton, model_scale, Vector3(0.30, 1.16, 0.05))
+		var book := _part(base, _shared_box(), Vector3(0, -0.16, 0),
+			Vector3(0.05, 0.32, 0.24), book_colors[variant % book_colors.size()], false, 0.60)
 		book.rotation.z = 0.12
-		_part(self, _shared_box(), Vector3(0.30, 1.00, 0.05),
+		_part(base, _shared_box(), Vector3(0, -0.16, 0),
 			Vector3(0.056, 0.29, 0.21), Color.html("#f2efe6")).rotation.z = 0.12
 	elif variant % 5 < 3:
-		var pack_colors: Array[Color] = [Color.html("#274b73"), Color.html("#7a2020"),
-			Color.html("#2e4f43"), Color.html("#4a4a52"), Color.html("#8a5a1e")]
-		_part(self, _shared_box(), Vector3(0, 1.15, -0.20), Vector3(0.30, 0.40, 0.13),
-			pack_colors[variant % pack_colors.size()], true)
-		_part(self, _shared_box(), Vector3(0, 1.02, -0.275), Vector3(0.20, 0.17, 0.035),
-			pack_colors[(variant + 2) % pack_colors.size()])
+		_build_backpack(skeleton, model_scale, variant, Vector3(0, 1.36, -0.13), 0.245)
+
+## 在脊柱/胸部骨上建书包基座：BoneAttachment3D 动态拷贝骨骼变换
+## （官方 class_boneattachment3d：override_pose=false 时节点恒等于骨骼
+## 变换，子节点保留本地偏移）。基座变换按骨骼 rest 逆变换补偿，使静止
+## 时书包轴向与模型一致、枢轴落在 top_root（模型根空间，肩高背部），
+## 并除以模型缩放保持真实米制尺寸（Q 版大缩放下也不放大书包）。
+## 无骨骼（程序化回退）时挂 _body/自身，仍随躯干起伏。
+func _spine_base(skeleton: Skeleton3D, model_scale: float, top_root: Vector3) -> Node3D:
+	var base := Node3D.new()
+	base.name = "BackpackBase"
+	if skeleton != null:
+		var bone := -1
+		for bone_name in ["spine_03", "spine_02", "Chest", "chest", "Spine",
+				"spine_01", "torso"]:
+			bone = skeleton.find_bone(bone_name)
+			if bone >= 0:
+				break
+		if bone >= 0:
+			var attach := BoneAttachment3D.new()
+			attach.name = "BackpackAttach"
+			attach.bone_name = skeleton.get_bone_name(bone)
+			attach.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+			skeleton.add_child(attach)
+			var rest := skeleton.get_bone_global_rest(bone)
+			var offset: Vector3 = rest.affine_inverse() * (top_root / model_scale)
+			base.transform = Transform3D(
+				rest.basis.inverse().orthonormalized().scaled(
+					Vector3.ONE / model_scale), offset)
+			attach.add_child(base)
+			return base
+	base.position = top_root
+	if _body != null and is_instance_valid(_body):
+		_body.add_child(base)
+	else:
+		add_child(base)
+	return base
+
+## 真实比例书包：约 0.29×0.42×0.13m（中学生双肩包），合并单网格。
+## 配色随校服：红白套深红/藏青+白红点缀，蓝黑套藏青/黑+蓝点缀。
+func _build_backpack(skeleton: Skeleton3D, model_scale: float, variant: int,
+		top_root: Vector3, strap_depth: float) -> void:
+	var palettes: Array = []
+	if _uniform == 0: # 红白校服
+		palettes = [["#8c2434", "#f0ece4", "#274b73"], ["#274b73", "#c62f2f", "#f0ece4"],
+			["#4a4a52", "#c62f2f", "#f0ece4"], ["#7a4a1e", "#f0ece4", "#8c2434"],
+			["#2e4f43", "#e8e2d4", "#c62f2f"]]
+	else: # 蓝黑校服
+		palettes = [["#21395e", "#15181d", "#7fb2d9"], ["#15181d", "#2b5ea7", "#7fb2d9"],
+			["#2e4f43", "#15181d", "#7fb2d9"], ["#4a4a52", "#2b5ea7", "#dfe9f5"],
+			["#5e2430", "#15181d", "#7fb2d9"]]
+	var pal: Array = palettes[variant % palettes.size()]
+	var colors: Array = [Color.html(str(pal[0])), Color.html(str(pal[1])), Color.html("#23262b"),
+		Color.html(str(pal[2])), Color.html("#3a7ca5"), Color.html("#c8ccd2")]
+	_pack_base = _spine_base(skeleton, model_scale, top_root)
+	_pack_sway = Node3D.new()
+	_pack_sway.name = "BackpackSway"
+	_pack_base.add_child(_pack_sway)
+	var mi := MeshInstance3D.new()
+	mi.name = "Backpack"
+	mi.mesh = _backpack_mesh(_backpack_parts(strap_depth, variant % 2 == 0), colors)
+	if _pack_mat == null:
+		_pack_mat = StandardMaterial3D.new()
+		_pack_mat.vertex_color_use_as_albedo = true
+		_pack_mat.roughness = 0.84
+		_pack_mat.metallic_specular = 0.40
+	mi.material_override = _pack_mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	mi.visibility_range_end = 60.0 # 细节远处不可见，省绘制（人物本体 140m）
+	mi.visibility_range_end_margin = 10.0
+	_pack_sway.add_child(mi)
+	_pack_prev_valid = false
+
+## 书包部件表：[中心, 尺寸, 颜色类(0主色1点缀2深色3对比4水壶5反光), 欧拉角]
+## 枢轴在包顶背部（肩高），包体向下、肩带向 +Z 过肩到胸前；
+## strap_depth 为背到胸前距离（真实人物 0.245，Q 版躯干厚需更大）。
+static func _backpack_parts(strap_depth: float, with_bottle: bool) -> Array:
+	var parts: Array = [
+		[Vector3(0, -0.235, -0.065), Vector3(0.29, 0.33, 0.125), 0, Vector3.ZERO], # 主包体
+		[Vector3(0, -0.055, -0.060), Vector3(0.255, 0.11, 0.11), 0, Vector3(-0.06, 0, 0)], # 上部收分
+		[Vector3(0, -0.005, -0.060), Vector3(0.24, 0.05, 0.10), 0, Vector3.ZERO], # 包顶
+		[Vector3(0, -0.22, 0.004), Vector3(0.235, 0.32, 0.018), 2, Vector3.ZERO], # 背板垫
+		[Vector3(0, -0.275, -0.145), Vector3(0.19, 0.20, 0.04), 0, Vector3.ZERO], # 前袋
+		[Vector3(0, -0.185, -0.150), Vector3(0.19, 0.035, 0.045), 1, Vector3.ZERO], # 前袋盖
+		[Vector3(0, -0.205, -0.168), Vector3(0.16, 0.012, 0.008), 2, Vector3.ZERO], # 前袋拉链
+		[Vector3(0, -0.29, -0.167), Vector3(0.075, 0.05, 0.006), 3, Vector3.ZERO], # 标牌
+		[Vector3(0, -0.355, -0.167), Vector3(0.17, 0.016, 0.006), 5, Vector3.ZERO], # 反光条
+		[Vector3(-0.118, -0.20, -0.130), Vector3(0.012, 0.28, 0.008), 2, Vector3.ZERO], # 主拉链左
+		[Vector3(0.118, -0.20, -0.130), Vector3(0.012, 0.28, 0.008), 2, Vector3.ZERO], # 主拉链右
+		[Vector3(0, -0.065, -0.128), Vector3(0.248, 0.012, 0.008), 2, Vector3.ZERO], # 主拉链顶
+		[Vector3(-0.118, -0.09, -0.140), Vector3(0.016, 0.045, 0.006), 3, Vector3(0, 0, 0.2)], # 拉链头
+		[Vector3(0.118, -0.09, -0.140), Vector3(0.016, 0.045, 0.006), 3, Vector3(0, 0, -0.2)],
+		[Vector3(-0.158, -0.315, -0.060), Vector3(0.035, 0.13, 0.09), 0, Vector3.ZERO], # 侧袋
+		[Vector3(0.158, -0.315, -0.060), Vector3(0.035, 0.13, 0.09), 0, Vector3.ZERO],
+		[Vector3(-0.158, -0.255, -0.060), Vector3(0.037, 0.02, 0.092), 1, Vector3.ZERO], # 侧袋松紧口
+		[Vector3(0.158, -0.255, -0.060), Vector3(0.037, 0.02, 0.092), 1, Vector3.ZERO],
+		[Vector3(0, -0.405, -0.065), Vector3(0.285, 0.045, 0.125), 2, Vector3.ZERO], # 包底加固
+		[Vector3(0, -0.378, -0.130), Vector3(0.26, 0.014, 0.008), 1, Vector3.ZERO], # 底部饰条
+		[Vector3(0, 0.045, -0.060), Vector3(0.11, 0.018, 0.03), 2, Vector3.ZERO], # 提手横杆
+		[Vector3(-0.045, 0.02, -0.060), Vector3(0.018, 0.04, 0.03), 2, Vector3.ZERO], # 提手柱
+		[Vector3(0.045, 0.02, -0.060), Vector3(0.018, 0.04, 0.03), 2, Vector3.ZERO],
+	]
+	if with_bottle:
+		parts.append([Vector3(0.165, -0.27, -0.060), Vector3(0.055, 0.17, 0.055), 4, Vector3.ZERO])
+		parts.append([Vector3(0.165, -0.175, -0.060), Vector3(0.03, 0.03, 0.03), 2, Vector3.ZERO])
+	for side in [-1.0, 1.0]: # 双肩带：背段→过肩段→胸前段+饰条+调节扣
+		var x: float = side * 0.105
+		parts.append([Vector3(x, -0.07, 0.018), Vector3(0.055, 0.17, 0.016), 2, Vector3(0.05, 0, 0)])
+		parts.append([Vector3(x, 0.032, (0.02 + strap_depth) * 0.5),
+			Vector3(0.055, 0.016, strap_depth + 0.02), 2, Vector3(-0.04, 0, 0)])
+		parts.append([Vector3(x, -0.145, strap_depth), Vector3(0.055, 0.25, 0.016), 2, Vector3(0.06, 0, 0)])
+		parts.append([Vector3(x, -0.145, strap_depth + 0.010), Vector3(0.014, 0.25, 0.006), 1, Vector3(0.06, 0, 0)])
+		parts.append([Vector3(x, -0.20, strap_depth + 0.012), Vector3(0.06, 0.045, 0.014), 2, Vector3.ZERO])
+	return parts
+
+## 部件表合并为单 ArrayMesh（顶点色），colors 按颜色类取色，null 类跳过
+## （主角用此拆主色/点缀两网格以便换装改色）。
+static func _backpack_mesh(parts: Array, colors: Array) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for part in parts:
+		var kind: int = part[2]
+		if kind >= colors.size() or colors[kind] == null:
+			continue
+		_pack_box(st, part[0], part[1], colors[kind], part[3])
+	return st.commit()
+
+static func _pack_box(st: SurfaceTool, center: Vector3, size: Vector3,
+		color: Color, rot: Vector3) -> void:
+	var basis := Basis.from_euler(rot)
+	var h := size * 0.5
+	var corners: Array[Vector3] = []
+	for sgn in [Vector3(-1, -1, -1), Vector3(1, -1, -1), Vector3(1, 1, -1),
+			Vector3(-1, 1, -1), Vector3(-1, -1, 1), Vector3(1, -1, 1),
+			Vector3(1, 1, 1), Vector3(-1, 1, 1)]:
+		corners.append(center + basis * (sgn * h))
+	var faces: Array = [[0, 3, 2, 1, Vector3(0, 0, -1)], [4, 5, 6, 7, Vector3(0, 0, 1)],
+		[0, 4, 7, 3, Vector3(-1, 0, 0)], [1, 2, 6, 5, Vector3(1, 0, 0)],
+		[0, 1, 5, 4, Vector3(0, -1, 0)], [3, 7, 6, 2, Vector3(0, 1, 0)]]
+	for face in faces:
+		var normal: Vector3 = basis * face[4]
+		for idx in [face[0], face[1], face[2], face[0], face[2], face[3]]:
+			st.set_normal(normal)
+			st.set_color(color)
+			st.add_vertex(corners[idx])
+
+## 书包次级晃动：以枢轴世界加速度驱动弹簧-阻尼（延迟跟随、不夸张，
+## 倾角钳制约 ±4°、上下沉浮 ±1.2cm）。骨骼动画本身已带躯干摆动，
+## 这里只补惯性滞后；传送/显隐跳变时重置防甩动。远处分帧 dt 较大，
+## 弹簧分子步积分、加速度钳制，移速与观感不变。
+func _update_pack_sway(dt: float) -> void:
+	if _pack_sway == null or dt <= 0.0:
+		return
+	var pos := _pack_base.global_position
+	if not _pack_prev_valid or pos.distance_to(_pack_prev_pos) > 0.8:
+		_pack_prev_pos = pos
+		_pack_prev_vel = Vector3.ZERO
+		_pack_prev_valid = true
+		return
+	var vel := (pos - _pack_prev_pos) / dt
+	var accel := ((vel - _pack_prev_vel) / dt).limit_length(14.0)
+	_pack_prev_pos = pos
+	_pack_prev_vel = vel
+	# 世界加速度转人物本地：前进加速包底后甩（+x 倾）、侧向加速反向侧倾
+	var local: Vector3 = _pack_base.global_transform.basis.orthonormalized().inverse() * accel
+	var target := Vector2(clampf(local.z * 0.011, -0.06, 0.06),
+		clampf(-local.x * 0.011, -0.06, 0.06))
+	var target_y := clampf(-local.y * 0.0025, -0.012, 0.012)
+	var steps := maxi(1, int(ceil(dt / 0.033)))
+	var h := dt / float(steps)
+	for i in steps:
+		_pack_ang_vel += ((target - _pack_angle) * 62.0 - _pack_ang_vel * 10.5) * h
+		_pack_angle = (_pack_angle + _pack_ang_vel * h).clamp(
+			Vector2(-0.07, -0.07), Vector2(0.07, 0.07))
+		_pack_y_vel += ((target_y - _pack_y) * 72.0 - _pack_y_vel * 11.0) * h
+		_pack_y = clampf(_pack_y + _pack_y_vel * h, -0.014, 0.014)
+	_pack_sway.rotation = Vector3(_pack_angle.x, 0.0, _pack_angle.y)
+	_pack_sway.position.y = _pack_y
 
 ## Q 版回滚：旧 Kenney 模型 + 骨骼分区换色（原 v0.1.1 逻辑）。
 func _build_q(variant: int) -> bool:
@@ -497,10 +818,14 @@ func _build_q(variant: int) -> bool:
 	var inst: Node3D = scene.instantiate()
 	inst.name = "Model"
 	inst.scale = Vector3.ONE * Q_SCALE
+	inst.position.y = 0.025 # Q 版鞋底补偿（与主角 MODEL_FOOT_Y_Q 一致）
 	add_child(inst)
+	var skeleton: Skeleton3D = null
 	var stack: Array = [inst]
 	while not stack.is_empty():
 		var n: Node = stack.pop_back()
+		if n is Skeleton3D:
+			skeleton = n as Skeleton3D
 		if n is MeshInstance3D:
 			var mi := n as MeshInstance3D
 			mi.visibility_range_end = 120.0
@@ -522,6 +847,9 @@ func _build_q(variant: int) -> bool:
 		inst.queue_free()
 		return false
 	_play_anim("idle")
+	# Q 版回滚也背真实尺寸书包（绑 torso 骨，肩带加长绕过厚躯干），不再放大
+	if _role != ROLE_TEACHER and variant % 5 < 3:
+		_build_backpack(skeleton, Q_SCALE, variant, Vector3(0, 1.36, -0.32), 0.62)
 	return true
 
 ## 程序化回退学生（摆臂摆腿）。
@@ -552,14 +880,16 @@ func _build_procedural(variant: int) -> void:
 	_part(_body, box, Vector3(0, 1.08, 0), Vector3(0.44, 0.56, 0.27), top, true)
 	_part(_body, box, Vector3(0, 1.24, 0), Vector3(0.455, 0.09, 0.285), accent)
 	_part(_body, box, Vector3(0, 1.39, 0), Vector3(0.11, 0.09, 0.11), skin)
-	_part(_body, sph, Vector3(0, 1.52, 0), Vector3(0.28, 0.30, 0.29), skin, true)
-	_part(_body, sph, Vector3(0, 1.60, -0.025), Vector3(0.305, 0.20, 0.315), hair)
+	_part(_body, sph, Vector3(0, 1.52, 0), Vector3(0.28, 0.30, 0.29), skin, true, 0.55)
+	_part(_body, sph, Vector3(0, 1.60, -0.025), Vector3(0.305, 0.20, 0.315), hair, false, 0.48)
 	if _sex == 1:
 		_part(_body, box, Vector3(0, 1.38, -0.145), Vector3(0.24, 0.42, 0.06), hair)
 	_arm_l = _limb(Vector3(-0.285, 1.30, 0), Vector3(0.13, 0.52, 0.15), sleeve, skin, true)
 	_arm_r = _limb(Vector3(0.285, 1.30, 0), Vector3(0.13, 0.52, 0.15), sleeve, skin, true)
 	_leg_l = _limb(Vector3(-0.115, 0.82, 0), Vector3(0.16, 0.70, 0.19), pants, shoes, false)
 	_leg_r = _limb(Vector3(0.115, 0.82, 0), Vector3(0.16, 0.70, 0.19), pants, shoes, false)
+	if _role != ROLE_TEACHER and variant % 5 < 3:
+		_build_backpack(null, 1.0, variant, Vector3(0, 1.36, -0.14), 0.275)
 
 func _limb(pivot: Vector3, size: Vector3, color: Color, end_color: Color, is_arm: bool) -> Node3D:
 	var node := Node3D.new()
@@ -586,6 +916,7 @@ func resume_walk() -> void:
 ## CR-34 显隐统一入口：隐藏停 AnimationPlayer，显示恢复。
 func set_active(active: bool) -> void:
 	visible = active
+	_pack_prev_valid = false # 重新显示时书包弹簧不按隐藏期位移甩动
 	set_process(active)
 	if _anim_player != null:
 		if active:
@@ -632,6 +963,12 @@ func _process(delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam != null:
 		_dist_cam = global_position.distance_to(cam.global_position)
+	# G6 接触暗角不走分帧：28m 内全强度，28~38m 渐隐，>38m 隐藏控性能
+	if _contact != null:
+		var fade := 1.0 - smoothstep(28.0, 38.0, _dist_cam)
+		_contact.visible = fade > 0.01
+		if _contact.visible:
+			_contact_mat.albedo_color.a = _contact_base_alpha * fade
 	var stride := 1
 	if _dist_cam > 90.0:
 		stride = 8
@@ -666,6 +1003,7 @@ func _update(dt: float) -> void:
 			if d.length() > 0.05:
 				rotation.y = lerp_angle(rotation.y, atan2(d.x, d.z), minf(1.0, dt * 8.0))
 		_pose(dt, false, 0.0)
+		_update_pack_sway(dt)
 		return
 	if _is_leader():
 		_update_group_chat(dt)
@@ -694,6 +1032,7 @@ func _update(dt: float) -> void:
 	else:
 		moving = _walk_route(dt, eff_speed)
 	_pose(dt, moving, eff_speed)
+	_update_pack_sway(dt)
 	_update_umbrella_sway(dt, moving)
 
 func _group_member(slot: int) -> NPC:
@@ -909,7 +1248,7 @@ func _build_umbrella() -> void:
 	canopy_mesh.radial_segments = 12
 	_umbrella_canopy = MeshInstance3D.new()
 	_umbrella_canopy.mesh = canopy_mesh
-	_umbrella_canopy.material_override = _mat(color)
+	_umbrella_canopy.material_override = _mat(color, 0.55) # 伞面湿润微光泽
 	_umbrella_canopy.position.y = 2.07
 	_umbrella_canopy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	_umbrella.add_child(_umbrella_canopy)
@@ -920,7 +1259,7 @@ func _build_umbrella() -> void:
 	pole_mesh.radial_segments = 6
 	var pole := MeshInstance3D.new()
 	pole.mesh = pole_mesh
-	pole.material_override = _mat(Color.html("#3a3f47"))
+	pole.material_override = _mat(Color.html("#3a3f47"), 0.45) # 金属伞杆
 	pole.position.y = 1.52
 	_umbrella.add_child(pole)
 	_part(_umbrella, _shared_box(), Vector3(0, 0.94, 0.035), Vector3(0.03, 0.03, 0.10),
@@ -1029,10 +1368,19 @@ class AnimalManager:
 		_notify_weather()
 
 	func _notify_weather() -> void:
+		NPC._apply_wet(NPC._weather_name) # G6 雨天衣物变湿
+		_refresh_contact()
 		for k in NPC._registry:
 			var n: Variant = NPC._registry[k]
 			if is_instance_valid(n):
 				(n as NPC)._refresh_umbrella()
+
+	## G6 接触暗角强度随天气+夜晚（time_sky_dark）刷新。
+	func _refresh_contact() -> void:
+		var night := 0.0
+		if _weather_node != null and is_instance_valid(_weather_node):
+			night = float(_weather_node.get("time_sky_dark"))
+		NPC._refresh_contact_alpha(NPC._weather_name, night)
 
 	func _visible_npc_count() -> int:
 		var count := 0
@@ -1066,6 +1414,7 @@ class AnimalManager:
 				_find_weather()
 			elif str(_weather_node.get("current")) != NPC._weather_name:
 				_on_weather(str(_weather_node.get("current")))
+			_refresh_contact() # 夜晚渐变中强度跟随
 			_apply_counts()
 		var cam := get_viewport().get_camera_3d()
 		var cam_pos := cam.global_position if cam != null else Vector3(0, 0, 9999)

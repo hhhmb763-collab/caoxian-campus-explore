@@ -32,7 +32,7 @@ const PRESETS := [
 ]
 
 var fps: int = 60
-var quality_mode: int = 3 # 0低 1中 2高 3自动 4自定义
+var quality_mode: int = 2 # 0低 1中 2高 3自动 4自定义；用户定版默认最高画质，卡了手动切，自动仅手动选项
 var perf_overlay: bool = false # FPS 性能悬浮窗，默认关
 var weather: String = "sunny" # 天气档位 sunny/cloudy/rain/snow/storm，默认大晴天
 var third_person: bool = true # 默认第三人称（可见校服角色），可切第一人称
@@ -42,6 +42,7 @@ var master_volume: float = 1.0 # 总音量 0~1
 var sfx_volume: float = 1.0 # 音效音量 0~1
 var ambient_volume: float = 1.0 # 环境音音量 0~1
 var muted: bool = false # 静音（不改各音量值，取消静音恢复）
+var guard_easter_egg: bool = true # 门卫追逃学彩蛋（v0.2.0），默认开；关后出校门自由探索
 # 逐项参数（当前生效值）
 var render_scale: float = 0.8
 var shadow_level: int = 1
@@ -55,7 +56,7 @@ func load_settings() -> void:
 	var cfg := ConfigFile.new()
 	if cfg.load(SAVE_PATH) == OK:
 		fps = int(cfg.get_value("display", "fps", 60))
-		quality_mode = clampi(int(cfg.get_value("display", "quality_mode", 3)), 0, 4)
+		quality_mode = clampi(int(cfg.get_value("display", "quality_mode", 2)), 0, 4)
 		weather = str(cfg.get_value("display", "weather", "sunny"))
 		if not WEATHER_KEYS.has(weather):
 			weather = "sunny" # CR-21 非法天气回退并在下次保存时收敛存档
@@ -71,6 +72,7 @@ func load_settings() -> void:
 		sfx_volume = clampf(float(cfg.get_value("audio", "sfx", 1.0)), 0.0, 1.0)
 		ambient_volume = clampf(float(cfg.get_value("audio", "ambient", 1.0)), 0.0, 1.0)
 		muted = bool(cfg.get_value("audio", "muted", false))
+		guard_easter_egg = bool(cfg.get_value("display", "guard_easter_egg", true))
 		render_scale = clampf(float(cfg.get_value("quality", "render_scale", 0.8)), 0.5, 1.0)
 		shadow_level = clampi(int(cfg.get_value("quality", "shadow_level", 1)), 0, 2)
 		npc_cap = clampi(int(cfg.get_value("quality", "npc_cap", 25)), 0, 60)
@@ -122,6 +124,7 @@ func save_settings() -> void:
 	cfg.set_value("display", "third_person", third_person)
 	cfg.set_value("display", "streetlight_mode", streetlight_mode)
 	cfg.set_value("display", "character_model", character_model)
+	cfg.set_value("display", "guard_easter_egg", guard_easter_egg)
 	cfg.set_value("audio", "master", master_volume)
 	cfg.set_value("audio", "sfx", sfx_volume)
 	cfg.set_value("audio", "ambient", ambient_volume)
@@ -158,6 +161,12 @@ func set_character_model(value: String) -> void:
 		_publish_project_settings()
 		save_settings()
 
+## 门卫彩蛋开关：持久化 + 写 ProjectSettings guard_easter_egg/enabled，
+## 世界侧（guard_easter_egg.gd）经设置面板信号即时 set_enabled。
+func set_guard_easter_egg(on: bool) -> void:
+	guard_easter_egg = on
+	save_settings()
+
 ## 音量调节：key=master/sfx/ambient（float 0~1）或 muted（bool）。
 ## 持久化到 settings.cfg [audio] 段，并双写 ProjectSettings + user://audio.cfg
 ## 供 audio_manager 读取应用（本模块不直接改 AudioServer，避免双重衰减）。
@@ -183,6 +192,7 @@ func _publish_project_settings() -> void:
 		streetlight_mode if STREETLIGHT_MODES.has(streetlight_mode) else "auto")
 	ProjectSettings.set_setting("characters/model",
 		character_model if CHARACTER_MODELS.has(character_model) else "realistic")
+	ProjectSettings.set_setting("guard_easter_egg/enabled", guard_easter_egg)
 	ProjectSettings.set_setting("audio/master", clampf(master_volume, 0.0, 1.0))
 	ProjectSettings.set_setting("audio/sfx", clampf(sfx_volume, 0.0, 1.0))
 	ProjectSettings.set_setting("audio/ambient", clampf(ambient_volume, 0.0, 1.0))

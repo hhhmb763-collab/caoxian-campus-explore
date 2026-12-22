@@ -53,3 +53,10 @@
 - CR-67 电车视角：驾驶中右半屏拖动环绕相机、松手缓慢回正，与摇杆多点触控并行；自测模拟拖动验证。
 - CR-68 120 帧：run/max_fps 60→120、vsync 启用、Swappy 严格模式、设置页显示刷新率与 max_fps 实值；真机 120Hz 实测待用户。
 - CR-69 主角走路动画：见 IMPLEMENTED.md 与 docs/walk_anim.png；真机观感待测。
+
+- CR-70 版本同步：project.godot/export_presets/CHANGELOG/changelog.json/IMPLEMENTED 统一 v0.2.0。
+- CR-71 CI 双变体断言：双 APK sha256 必须不同 + 包体 ≤150MB 断言（渲染方法切换由导出前 project.godot 目标值断言+trap 恢复保障）。
+- CR-72 湿地面接线：weather 调 WB.set_wetness（双变体）。
+- CR-75 FXAA 叠加：高/中档仅 aa_mode=0 时开 FXAA。
+- 书包 Q 版固定：真实比例建模+BoneAttachment3D 绑 spine_03+弹簧次级晃动，行走位移实测非零（docs/hq_backpack.png），真机待测。
+- 脚陷地面：模型抬升 0.052m+疾跑附加，NPC 同步，鞋底量测 ±5mm（docs/hq_feet.png），真机待测。

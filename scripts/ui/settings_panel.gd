@@ -25,6 +25,7 @@ signal log_reporting_toggled(on: bool) # 错误日志自动上报开关（默认
 signal log_upload_requested # 玩家点「上传日志/反馈问题」
 signal streetlight_mode_changed(mode: String) # auto/on/off，面板已持久化，世界侧重读 ProjectSettings 即时生效
 signal character_model_changed(model: String) # realistic/q，面板已持久化，重启游戏生效
+signal guard_easter_egg_toggled(on: bool) # 门卫追逃学彩蛋开关（默认开），面板已持久化，世界侧即时 set_enabled
 signal audio_param_changed(key: String, value: Variant) # master/sfx/ambient(float 0~1)/muted(bool)，面板已持久化+双写，audio_manager 重读即可
 signal update_check_requested # 玩家点「检测更新」（面板已动态调用 update_checker.check_update(true)）
 signal opened ## CR-05 模态互斥:集成方收到后关地图
@@ -81,6 +82,7 @@ var _sfx_value: Label
 var _ambient_slider: HSlider
 var _ambient_value: Label
 var _mute_check: CheckButton
+var _guard_check: CheckButton
 var _version_label: Label
 var _update_check_btn: Button
 var _update_status: Label
@@ -94,7 +96,7 @@ func _init() -> void:
 	_build_toggle_button() # 最后添加，保证在遮罩之上，面板打开时也能点它关闭
 	# 未 bind 前先按 GameSettings 默认值显示，避免面板初值为空
 	_refresh(60, 3, "sunny", false, 0.8, 1, 25, 1, 420.0, 0.8, 1, "auto", "realistic",
-		1.0, 1.0, 1.0, false)
+		1.0, 1.0, 1.0, false, true)
 
 ## 用 settings 当前值刷新全部控件，不触发任何信号。
 func bind(settings: GameSettings) -> void:
@@ -107,7 +109,7 @@ func bind(settings: GameSettings) -> void:
 		settings.tree_density_val, settings.texture_quality,
 		settings.streetlight_mode, settings.character_model,
 		settings.master_volume, settings.sfx_volume, settings.ambient_volume,
-		settings.muted)
+		settings.muted, settings.guard_easter_egg)
 
 func _ready() -> void:
 	var lc := _log_center()
@@ -121,7 +123,8 @@ func toggle_panel() -> void:
 		opened.emit() # CR-05 通知集成方关地图
 		_hint_label.text = GameSettings.refresh_rate_hint(_cur_fps)
 		_refresh_log_section()
-		_version_label.text = "当前版本 v%s" % _current_version()
+		var _rm := RenderingServer.get_current_rendering_method()
+		_version_label.text = "当前版本 v%s · %s（%s）" % [_current_version(), "高画质版" if _rm in ["mobile", "forward_plus"] else "标准版", _rm]
 		if _changelog_box.visible:
 			_rebuild_changelog() # 已展开时重读，拿到最新随包日志
 
@@ -144,7 +147,8 @@ func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 		view_distance: float, tree_density: float, texture_quality: int,
 		streetlight_mode: String = "auto", character_model: String = "realistic",
 		master_volume: float = 1.0, sfx_volume: float = 1.0,
-		ambient_volume: float = 1.0, muted: bool = false) -> void:
+		ambient_volume: float = 1.0, muted: bool = false,
+		guard_easter_egg: bool = true) -> void:
 	_refreshing = true
 	_cur_fps = fps
 	_hint_label.text = GameSettings.refresh_rate_hint(fps)
@@ -179,6 +183,7 @@ func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 	_ambient_slider.set_value_no_signal(clampf(ambient_volume, 0.0, 1.0) * 100.0)
 	_ambient_value.text = "%d%%" % int(round(_ambient_slider.value))
 	_mute_check.set_pressed_no_signal(muted)
+	_guard_check.set_pressed_no_signal(guard_easter_egg)
 	_refreshing = false
 
 func _select(buttons: Array[Button], index: int) -> void:
@@ -298,6 +303,17 @@ func _on_mute_toggled(on: bool) -> void:
 		_apply_audio_param("muted", on)
 
 # ---------- 关于与更新：检测更新 + 更新日志 ----------
+
+# ---------- 门卫彩蛋（直调 settings setter 持久化，同时发信号） ----------
+
+func _on_guard_toggled(on: bool) -> void:
+	if _refreshing:
+		return
+	if _settings_ref != null and _settings_ref.has_method("set_guard_easter_egg"):
+		_settings_ref.call("set_guard_easter_egg", on) # 持久化 + ProjectSettings
+	else:
+		ProjectSettings.set_setting("guard_easter_egg/enabled", on) # 未 bind 兜底
+	guard_easter_egg_toggled.emit(on)
 
 static func _current_version() -> String:
 	return str(ProjectSettings.get_setting("application/config/version", "")).strip_edges()
@@ -782,6 +798,26 @@ func _build_panel() -> void:
 	_perf_check.add_theme_color_override("font_focus_color", Color.WHITE)
 	_perf_check.toggled.connect(_on_perf_toggled)
 	content.add_child(_perf_check)
+	content.add_child(_make_separator())
+
+	# 4a. 门卫追逃学彩蛋：出校门门卫追赶抓回，默认开，可关自由探索
+	content.add_child(_make_section("彩蛋"))
+	_guard_check = CheckButton.new()
+	_guard_check.text = "门卫追逃学彩蛋（默认开启）"
+	_guard_check.focus_mode = Control.FOCUS_NONE
+	_guard_check.custom_minimum_size = Vector2(0, 56)
+	_guard_check.add_theme_font_override("font", WB.system_font())
+	_guard_check.add_theme_font_size_override("font_size", 23)
+	_guard_check.add_theme_color_override("font_color", Color.WHITE)
+	_guard_check.add_theme_color_override("font_hover_color", Color.WHITE)
+	_guard_check.add_theme_color_override("font_pressed_color", Color.WHITE)
+	_guard_check.add_theme_color_override("font_hover_pressed_color", Color.WHITE)
+	_guard_check.add_theme_color_override("font_focus_color", Color.WHITE)
+	_guard_check.toggled.connect(_on_guard_toggled)
+	content.add_child(_guard_check)
+	var guard_note := _make_label("开启：出校门会被门卫追赶抓回出生点（跑步/电车/汽车/飞行都会追，约 5 秒抓到）；关闭：出校门自由探索。立即生效。", 16, Color(1, 1, 1, 0.7))
+	guard_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(guard_note)
 	content.add_child(_make_separator())
 
 	# 4b. 关于与更新：当前版本 + 检测更新 + 更新日志（点击展开各版本内容）

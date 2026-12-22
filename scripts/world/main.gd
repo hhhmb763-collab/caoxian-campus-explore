@@ -20,11 +20,13 @@ var _bike: EBike
 var _heli: Helicopter
 var _cars: Array = [] ## EBike.SedanCar 列表（停车场逐辆可驾驶）
 var _update_checker: UpdateChecker
+var _guard: GuardEasterEgg # v0.2.0 门卫追逃学彩蛋（出校门触发，设置可关）
 var _spawn_pos: Vector3 = Vector3(-50, 0.3, 152)
 var _spawn_yaw_deg: float = 0.0
 var _sun: DirectionalLight3D
 var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
+var _quality_env: QualityEnv # v0.2.0 G1/G3/G5：按实际渲染方法分流高画质环境
 var _npcs: Array[NPC] = []
 var _trees: MultiMeshInstance3D
 var _tree_total: int = 0
@@ -86,12 +88,13 @@ func _ready() -> void:
 	_setup_heli()
 	_setup_extras()
 	_setup_ui()
+	_setup_guard()
 	_apply_settings()
 	# 下一帧表面就绪后再申一次帧率档：启动期 max_fps=120 请求高刷，
 	# 此处落到用户档位，防安卓 Surface/Swappy 停在启动值或 60Hz
 	_apply_settings.call_deferred()
 	LogCenter.context_provider = func() -> Dictionary:
-		return {"player_pos": str(_effective_pos()), "quality_mode": _settings.quality_mode, "weather": _weather.current}
+		return {"player_pos": str(_effective_pos()), "quality_mode": _settings.quality_mode, "weather": _weather.current, "rendering_method": _quality_env.rendering_method}
 	print("[M4] campus built: buildings=", Campus.buildings().size(),
 		" areas=", Campus.areas().size(), " npcs=", _npcs.size(),
 		" nodes=", get_tree().get_node_count())
@@ -130,6 +133,12 @@ func _setup_environment() -> void:
 	_sun.shadow_blur = 1.6
 	_sun.directional_shadow_max_distance = 700.0
 	add_child(_sun)
+	# v0.2.0 高画质环境：mobile 启用 Glow/FXAA/大气透视/反射探针并定版
+	# 色调（探针布点广场/主楼前/操场/停车场在 QualityEnv 内，仅 mobile
+	# 创建）；gl_compatibility 标准版保持上方 v0.1.2 现值原样不退步。
+	# 探针 UPDATE_ONCE 在首帧后采集，此时 Campus 已生成完毕。
+	_quality_env = QualityEnv.new()
+	_quality_env.setup(_env, _sky_mat, _sun, self)
 
 # ---------------------------------------------------------------- 现成模型道具（Kenney CC0，见 ATTRIBUTION.md）
 func _setup_props() -> void:
@@ -269,6 +278,7 @@ func _setup_weather() -> void:
 	_weather.name = "Weather"
 	add_child(_weather)
 	_weather.setup(_sun, _env, _sky_mat)
+	_weather.set_quality_env(_quality_env) # 天气/时段切换同步雾与曝光（标准版无-op）
 	_weather.set_target(_player)
 	if _settings.weather != "sunny":
 		_weather.set_weather(_settings.weather)
@@ -333,6 +343,18 @@ func _setup_heli() -> void:
 	add_child(_heli)
 	_heli.driving_changed.connect(func(_d: bool) -> void: _refresh_vehicle_ui())
 	_heli.exit_denied.connect(func(reason: String) -> void: _show_toast(reason))
+
+## 门卫彩蛋（v0.2.0）：开关初值读设置（默认开），面板切换即时生效；
+## 复位/地图传送后 notify_teleport 取消追赶且不误触发（见两处调用）。
+func _setup_guard() -> void:
+	_guard = GuardEasterEgg.new()
+	_guard.name = "GuardEasterEgg"
+	add_child(_guard)
+	_guard.setup(_player, _bike, _heli, _cars, _spawn_pos, _spawn_yaw_deg,
+			_settings.guard_easter_egg)
+	_panel.guard_easter_egg_toggled.connect(func(on: bool) -> void:
+		_guard.set_enabled(on)
+		_show_toast("门卫彩蛋" + ("开启：出校门小心门卫" if on else "关闭：可自由出校探索")))
 
 # ---------------------------------------------------------------- UI
 func _setup_ui() -> void:
@@ -597,6 +619,8 @@ func _reset_to_spawn() -> void:
 	if _player.flying:
 		_player.toggle_fly(true)
 	_player.teleport(_spawn_pos, _spawn_yaw_deg)
+	if _guard != null:
+		_guard.notify_teleport() # 复位不误触发彩蛋，追赶中复位取消追赶
 	_nav_target = Vector3.INF
 	_refresh_vehicle_ui()
 	_show_toast("已复位到出生点")
@@ -627,6 +651,9 @@ func _notification(what: int) -> void:
 			or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		if _settings != null:
 			_settings.apply(get_viewport())
+			if _quality_env != null: # settings.apply 恒关 FXAA，恢复前台后重申高画质后期
+				_quality_env.apply_quality(_settings.quality_mode,
+					_settings.shadow_level, _settings.aa_mode, get_viewport())
 		return
 	if what != NOTIFICATION_WM_GO_BACK_REQUEST:
 		return
@@ -659,6 +686,11 @@ func _apply_settings() -> void:
 	if _trees != null and _tree_total > 0:
 		_trees.multimesh.visible_instance_count = int(round(_tree_total * _settings.tree_density()))
 	_weather.set_quality(clampi(_settings.shadow_level, 0, 2))
+	# 高画质后期随画质档联动（高全开/中减项/低关后期）；必须在
+	# _settings.apply() 之后：settings 按 Compatibility 假设恒关 FXAA，
+	# 此处 mobile 高档重新打开。帧率五档/自定义逐项不受影响。
+	_quality_env.apply_quality(_settings.quality_mode, _settings.shadow_level,
+		_settings.aa_mode, get_viewport())
 
 # ---------------------------------------------------------------- 每帧
 func _process(delta: float) -> void:
@@ -667,14 +699,16 @@ func _process(delta: float) -> void:
 	# CR-05 模态打开时 HUD/玩家键盘/电车键盘全禁用(触屏+键盘双路隔离)
 	var modal_open: bool = _panel.is_open() or _map.is_open() \
 		or (_update_checker != null and _update_checker.is_dialog_open())
-	_hud.set_input_enabled(not modal_open)
+	# 门卫抓回黑屏期冻结全部输入（彩蛋流程约 4 秒自完成）
+	var guard_freeze: bool = _guard != null and _guard.is_freezing()
+	_hud.set_input_enabled(not modal_open and not guard_freeze)
 	# 驾驶中玩家输入全关：右半屏拖动归载具环绕相机，不再暗中转玩家朝向
 	var kind := _driving_kind()
-	_player.set_input_enabled(not modal_open and kind.is_empty())
-	_bike.set_input_enabled(not modal_open)
-	_heli.set_input_enabled(not modal_open)
+	_player.set_input_enabled(not modal_open and not guard_freeze and kind.is_empty())
+	_bike.set_input_enabled(not modal_open and not guard_freeze)
+	_heli.set_input_enabled(not modal_open and not guard_freeze)
 	for car in _cars:
-		car.set_input_enabled(not modal_open)
+		car.set_input_enabled(not modal_open and not guard_freeze)
 	# 驾驶与飞行互斥
 	if not kind.is_empty() and _player.flying:
 		_player.toggle_fly(true)
@@ -768,6 +802,8 @@ func _maybe_screenshot() -> void:
 			mode = arg.trim_prefix("--shot=")
 	if mode.is_empty():
 		return
+	if not mode.begins_with("guard") and _guard != null:
+		_guard.set_enabled(false) # 校验截图（如 overview 校外飞行）不触发彩蛋
 	match mode:
 		"interior":
 			# 教学楼1走廊内朝东看教室
@@ -828,6 +864,20 @@ func _maybe_screenshot() -> void:
 		"overview":
 			_player.teleport(Vector3(-50, 150, 300), 0)
 			_player.toggle_fly(true)
+		"hq_plaza":
+			# v0.2.0 G1 同机位对照：中央广场南端朝北看主楼（正午晴天）
+			_hour = 12.0
+			_apply_time()
+			_player.teleport(Vector3(-46, 0.4, 92), 0)
+		"guard", "guard_bike", "guard_car", "guard_air", "guard_text":
+			# v0.2.0 门卫彩蛋摆拍：追赶帧（步行/电车/汽车/飞行地面追）与大字帧
+			_guard.stage_screenshot(mode)
+		"hq_night":
+			# 与 hq_plaza 同机位夜景（路灯 Glow/窗户亮灯，不开手电）
+			_hour = 21.5
+			_apply_time()
+			_quality_env.refresh_probes()
+			_player.teleport(Vector3(-46, 0.4, 92), 0)
 	await get_tree().create_timer(1.6).timeout
 	if mode.begins_with("fp_"):
 		# 截图前注入速度/转角，让仪表/方向盘/操纵杆处于工作状态
@@ -992,6 +1042,7 @@ func _cycle_time() -> void:
 		else:
 			_hour = next_hour
 	_apply_time()
+	_quality_env.refresh_probes() # 时段切换后探针重采（昼/昏/夜反射跟随）
 	_update_time_button()
 	_show_toast("时间：" + ("自动流逝" if _time_auto else _hour_text()))
 
@@ -1124,6 +1175,8 @@ func _on_teleport(target_name: String, pos: Vector3, yaw_deg: float) -> void:
 	_player.teleport(pos, yaw_deg) # CR-22 传送不改重生点
 	if was_driving:
 		_bike.spawn_beside(_player)
+	if _guard != null:
+		_guard.notify_teleport() # 地图传送不误触发彩蛋，追赶中传送取消追赶
 	_nav_target = Vector3.INF
 	_show_toast("已传送到「%s」" % target_name)
 

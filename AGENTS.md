@@ -31,7 +31,7 @@
 - [x] **M4** 精细化全校推广 + 官方文档审计修复（错误 4/5/6/7/8/9/10/11/12/13 已修）+ Kenney 家具/角色模型 + 日志上传集成；headless+截图校验通过，真机待测
 - [x] **v0.1.1** 真机反馈修复：楼梯穿模、电车视角、120 帧、主角走路动画（CR-66~69）
 - [x] **v0.1.2** 直升机、路灯完善、真实人物（先备份 Q 版可回滚）、复位按钮、看台移对面、性能优化（不降画质）、宿舍间距校准、NPC 情侣/老师/动物/成群气泡、停车场汽车驾驶
-- [ ] **高画质版（UE风/GTA5方向）** 规划已产出 `docs/high-quality-plan.md` 待用户确认，未实施；G1~G7 分阶段，双 APK 变体（标准 Compatibility 保底/高画质 Mobile Vulkan），排在 v0.1.2 之后不插队改共享文件
+- [ ] **高画质+真实人物（UE风/GTA5方向）** 用户已确认双 APK 变体方案，合并规划 `docs/high-quality-characters-plan.md` 实施中：G1~G7 分阶段（v0.2.0 双变体+G1色调+G6人物PBR 起步），标准 Compatibility 保底/高画质 Mobile Vulkan 同包名同签名，Ace5 高画质 60 帧、包体≤150MB；真实人物 Quaternius CC0 已于 v0.1.2 接入（Q 版备份可回滚），MakeHuman 主角二期评估
 - [x] **M5** 云端构建工作流 + Release APK：Godot 4.5.1+Gradle、minSdk31/target35、16KB 断言、日志密钥注入、**缓存构建工具**（Godot 引擎/模板、Android SDK/NDK、Gradle、导入缓存，key 按工具版本+配置哈希，首次慢后续快）；代码审查 CR-01~CR-44 修复（见 docs/code-review-fixed.md），真机待测
 
 分步推进：每步完成汇报，等用户确认再继续下一步，不一口气做完。

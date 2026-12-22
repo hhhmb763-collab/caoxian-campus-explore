@@ -6,6 +6,67 @@
 > 目标：Godot 4.4.1、arm64-v8a only、包名 `io.github.hhhmb763.caoxiancampus`、
 > 应用名「曹县校园探索」、版本从 0.1.0 起、公开仓库 `hhhmb763-collab/caoxian-campus-explore`。
 
+## v0.2.0 双变体定版（现行 CI，以本节为准）
+
+> 下文为 M5 前 4.4.1 非 Gradle 预研记录，保留作历史；现行流水线已是
+> Godot 4.5.1 + Gradle（minSdk31/target35、16KB 断言、日志密钥注入、
+> 四层缓存：引擎/模板、Android SDK/NDK、Gradle、导入缓存），细节以
+> `.github/workflows/build-android.yml` 为准。依据：
+> `docs/high-quality-characters-plan.md` §1/§4/§5/§6、本地官方文档 4.5
+> `classes/class_projectsettings.rst`（rendering_method[.mobile]）、
+> `classes/class_renderingserver.rst`（get_current_rendering_method）、
+> `tutorials/rendering/renderers.rst`、`tutorials/export/exporting_projects.rst`
+> （--export-release）。
+
+- **机制**：同一代码、同一 `export_presets.cfg` preset、同包名
+  `io.github.hhhmb763.caoxiancampus`、同一签名 Secrets。Export 步骤内
+  顺序构建两包：先把 `project.godot` 的 `renderer/rendering_method` 与
+  `renderer/rendering_method.mobile` 两行切到 `gl_compatibility` 出标准版
+  `CaoxianCampus-v<版本>-arm64.apk`，再切到 `mobile` 出高画质版
+  `CaoxianCampus-v<版本>-arm64-hq.apk`；切换后 grep 断言两行各恰一处
+  等于目标值，步骤结束/失败 trap 恢复原 `project.godot`。高画质构建前
+  只清 Gradle 输出 `android/build/build` 防增量沿用标准版 pck（模板
+  工程本体在 `android/build`，官方 android_gradle_build 章，勿删）；
+  工具/Gradle/导入缓存四层不变（缓存 key 不含渲染方法，仓库文件未改）。
+- **FileProvider 安装器补丁**（v0.2.0，双变体都带）：`--install-android-build-template`
+  须与 export 连用，故标准版首导出装模板到 `android/build` 后，CI 用
+  python 文本插入（幂等、不重写 manifest）给
+  `android/build/src/main/AndroidManifest.xml` 注入
+  `androidx.core.content.FileProvider`（authorities
+  `io.github.hhhmb763.caoxiancampus.fileprovider`、exported=false、
+  grantUriPermissions=true、meta-data FILE_PROVIDER_PATHS ->
+  `@xml/file_paths`）+ `REQUEST_INSTALL_PACKAGES` uses-permission
+  （preset custom_permissions 已声明，双保险 merger 去重），并写
+  `res/xml/file_paths.xml`（files-path updates/，对应 user://updates）。
+  随后不带 install 标志重导出标准版（防重装冲补丁）再导出高画质版。
+  模板依赖含 androidx.fragment/core-splashscreen/documentfile（传递
+  依赖 androidx.core，FileProvider 类在包内）；Verify 断言双包
+  REQUEST_INSTALL_PACKAGES 权限、manifest provider/authorities/meta-data、
+  dex 内 `Landroidx/core/content/FileProvider;` 存在，缺一即红。
+  游戏内 `update_checker.gd` 下载校验后以 JavaClassWrapper +
+  AndroidRuntime（官方 javaclasswrapper_and_androidruntimeplugin 章）
+  getUriForFile 生成 content:// URI + ACTION_VIEW/APK MIME/授权 flag
+  调系统安装器，未授权「安装未知应用」先跳设置页，失败回退 Release 页。
+- **双变体断言**（Verify 步骤函数对两包各跑一遍，任一不过即红）：
+  apksigner 有效、包名、versionName、versionCode（tag 推导）、
+  minSdk 31、targetSdk 35、仅 `arm64-v8a`、INTERNET 权限、
+  `log_config.cfg` 入包、docs 截图不入包、全部 .so ELF LOAD 对齐
+  ≥16KB（llvm-objdump）、`zipalign -c -P 16`；另断言两包签名证书
+  SHA-256 指纹一致（同签名可互相覆盖）、`SHA256SUMS` 恰两行。
+- **Release**（tag 触发）：并列双 APK + `SHA256SUMS`，说明 = CHANGELOG
+  对应小节 + 选包指引（高画质版适合骁龙 8 系/天玑 9000 系等中高端；
+  闪退/花屏装标准版覆盖回退，同包名同签名数据保留）。push main /
+  手动构建只出 artifact（双 APK + SHA256SUMS，保留 30 天）。
+- **游戏内更新选包**：`scripts/systems/update_checker.gd` 以
+  `RenderingServer.get_current_rendering_method() == "mobile"` 判定
+  高画质变体选 `-hq` 资产，否则选标准版（评分制与资产顺序无关，
+  旧单包 Release 回退唯一包）；加速源/SHA256（按包名匹配双行
+  SHA256SUMS）/安装逻辑不变。高画质包在 Vulkan 不支持设备回退
+  OpenGL 时实际方法非 mobile，更新自动切标准版。
+- **未验证**：双变体 CI 实跑（待总协调推 tag）、高画质版真机启动/
+  实际渲染方法=mobile、双包互覆盖数据保留、游戏内更新真机选包、
+  FileProvider 真机调起系统安装器（补丁注入/断言待 CI 实跑确证）。
+
 ## 方案总览
 
 | 触发 | 行为 |

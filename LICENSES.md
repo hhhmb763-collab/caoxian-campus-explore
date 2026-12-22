@@ -19,3 +19,4 @@
 Quaternius 新包 QAL 许可禁止再分发资产本身，QAL 模型不入公开仓库。
 - Quaternius Universal Base Characters + Universal Animation Library 1：CC0 1.0（与 QAL 新包不同，许可文件 assets/models/LICENSE-quaternius.txt），减面/贴图重绘后入仓。
 - 音效 assets/audio/*.wav：程序化合成（generate_audio.py），自有许可，无第三方采样。
+- G2 PBR 细节贴图 `assets/textures/{wall,ground,asphalt,paving,plaza,roof}_detail.png`（512×512）与 `{wall,ground,roof}_normal.png`（256×256）：程序化生成（周期值噪声 FBM + 图案绘制，法线由高度场求导，OpenGL 式 X+/Y+/Z+），自有生成、无第三方素材、无需许可；灰度细节图乘实例色使用，VRAM 压缩导入（ETC2，ASTC 兼容格式同规格）。
