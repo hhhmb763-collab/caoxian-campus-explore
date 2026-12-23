@@ -74,6 +74,7 @@ jobs:
 
       - name: Run modeling script (headless)
         run: |
+          set -o pipefail
           SCRIPT="${{ inputs.script || 'build_gate.py' }}"
           ~/blender/blender -b --factory-startup --python-exit-code 1 \
             --python "tools/blender/${SCRIPT}" 2>&1 | tee /tmp/blender.log

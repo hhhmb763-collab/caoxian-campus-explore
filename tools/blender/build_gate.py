@@ -45,7 +45,7 @@ for i, by in enumerate([5.0, 9.5, 14.0]):  # 横向分格带 + 上下细线脚
     box(f"tower_bandline_{i}", (TX, TY, by + 0.32), (6.8, 6.8, 0.1), frame)
 for i in range(5):  # 南面竖向分格缝
     box(f"tower_groove_{i}", (TX - 2.4 + i * 1.2, TY - 3.32, 9.4),
-        (0.05, 0.04, 16.4), frame)
+        (0.04, 0.03, 16.4), stone)
 # 多层檐口 + 攒尖塔顶 + 金球
 box("tower_cornice1", (TX, TY, 18.2), (7.8, 7.8, 0.55), stone, bevel=0.04)
 box("tower_cornice2", (TX, TY, 18.65), (7.0, 7.0, 0.4), stone_light, bevel=0.03)
@@ -77,8 +77,8 @@ for i in range(3):
     box(f"tower_step_{i}", (TX, TY - 3.8 - i * 0.42, 0.42 - i * 0.14),
         (3.0 - i * 0.0, 0.45, 0.16), stone_light)
 # 竖排金字（南/北双面，真实立体字）
-text3d("tower_sign_s", "曹\n县\n技\n工\n学\n校", (TX, TY - 3.48, 10.6), 1.8, gold)
-text3d("tower_sign_n", "曹\n县\n技\n工\n学\n校", (TX, TY + 3.48, 10.6), 1.8, gold,
+text3d("tower_sign_s", "曹\n县\n技\n工\n学\n校", (TX, TY - 3.48, 10.6), 4.6, gold, line_spacing=0.45)
+text3d("tower_sign_n", "曹\n县\n技\n工\n学\n校", (TX, TY + 3.48, 10.6), 4.6, gold, line_spacing=0.45,
        rot=(math.radians(90), 0, math.radians(180)))
 
 # ================= 红色石碑（入口内西侧，长12m） =================
@@ -97,9 +97,9 @@ for fy in (-0.48, 0.48):  # 金字边框（上下金线）
     box(f"stele_goldline_t{fy}", (SX, SY + fy, 2.42), (11.2, 0.05, 0.07), gold)
     box(f"stele_goldline_b{fy}", (SX, SY + fy, 0.72), (11.2, 0.05, 0.07), gold)
 text3d("stele_sign_s", "山东省曹县职业教育中等专业学校", (SX, SY - 0.52, 1.58),
-       0.66, gold, extrude=0.04)
+       1.9, gold, extrude=0.04)
 text3d("stele_sign_n", "山东省曹县职业教育中等专业学校", (SX, SY + 0.52, 1.58),
-       0.66, gold, extrude=0.04, rot=(math.radians(90), 0, math.radians(180)))
+       1.9, gold, extrude=0.04, rot=(math.radians(90), 0, math.radians(180)))
 box("stele_soil", (SX, SY + 1.9, 0.09), (12.6, 1.7, 0.18), soil)
 for i in range(5):  # 碑后灌木（不规则球冠）
     sphere(f"stele_shrub_{i}", (SX - 5 + i * 2.5, SY + 1.9, 0.75),
@@ -170,7 +170,7 @@ sphere("guard_knob", (GX - 2.02, GY - 2.66, 1.25), (0.05, 0.05, 0.05), silver)
 box("guard_canopy", (GX - 2.4, GY - 3.05, 2.72), (1.9, 1.05, 0.12), trim,
     bevel=0.03)
 box("guard_step", (GX - 2.4, GY - 2.95, 0.1), (1.7, 0.8, 0.2), stone_light)
-text3d("guard_sign", "门卫室", (GX + 0.9, GY - 2.62, 3.02), 0.52, trim,
+text3d("guard_sign", "门卫室", (GX + 0.9, GY - 2.62, 3.02), 1.5, trim,
        extrude=0.04)
 # 空调外机（格栅+风扇圈）+ 排水管
 box("guard_ac", (GX - 3.78, GY - 1.2, 2.3), (0.52, 1.1, 0.82), silver, bevel=0.03)
@@ -208,8 +208,17 @@ for side in (-1, 1):  # 两侧围墙栅栏（预览上下文，游戏内已有�
     box(f"preview_fence_rail_{side}", (cx, 0, 1.8), (17, 0.09, 0.09), frame)
     box(f"preview_fence_rail2_{side}", (cx, 0, 0.85), (17, 0.09, 0.09), frame)
 
+trunk = material("preview_trunk", "#6b4f35")
+for i, (tx2, ty2) in enumerate([(-30, 18), (-30, 30), (14, 26), (26, 18),
+                                (-8, 40), (8, 42)]):  # 预览行道树
+    cylinder(f"preview_tree_trunk_{i}", (tx2, ty2, 1.6), 0.18, 3.2, trunk,
+             vertices=8)
+    sphere(f"preview_tree_canopy_{i}", (tx2, ty2, 4.6), (1.9, 1.9, 1.6), green)
+    sphere(f"preview_tree_canopy2_{i}", (tx2 + 1.0, ty2 + 0.5, 3.9),
+           (1.3, 1.3, 1.1), green)
+
 render_preview("docs/blender_preview_gate.png",
-               cam_loc=(37, -47, 16.5), look_at=(-5, 9, 5.5), lens=40)
+               cam_loc=(41, -53, 19), look_at=(-6, 10, 6), lens=38)
 import bpy
 for obj in list(bpy.data.objects):
     if obj.type in ("CAMERA", "LIGHT") or obj.name.startswith("preview_"):

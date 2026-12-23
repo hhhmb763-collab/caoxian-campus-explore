@@ -110,7 +110,8 @@ def text3d(name, body, loc, size, mat, rot=(math.radians(90), 0, 0),
     curve.body = body
     curve.size = size
     curve.extrude = extrude
-    curve.bevel_depth = 0.008
+    curve.bevel_depth = 0.0
+    curve.resolution_u = 2  # 降立体字面数（默认12会爆预算）
     curve.align_x = "CENTER"
     curve.align_y = "CENTER"
     if hasattr(curve, "space_line"):
