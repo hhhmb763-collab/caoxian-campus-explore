@@ -1,0 +1,95 @@
+name: Blender Models
+
+# Blender 建模/渲染走云端（用户 2026-12-23 定版：本地内存不多）。
+# 公开仓库标准 runner 免费不限量：4 vCPU / 16GB RAM / 14GB SSD，
+# 单 job 上限 6 小时。无 GPU：建模脚本纯 CPU，预览渲染 Cycles CPU
+# 低采样（EEVEE 需 OpenGL，runner 上不可靠，不用）。
+# 本地只写 tools/blender/*.py 脚本；GLB + 预览图出 artifact，
+# 手动触发可选 commit 回仓库（assets/models/blender/ + docs/）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "建模脚本（tools/blender/ 下文件名）"
+        required: true
+        default: "build_gate.py"
+      commit_back:
+        description: "把 GLB 与预览图提交回仓库"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "tools/blender/**"
+      - ".github/workflows/blender.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: blender-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BLENDER_VERSION: "4.2.9"
+  BLENDER_SERIES: "Blender4.2"
+
+jobs:
+  blender:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blender
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Install Blender (cache miss)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          TARBALL="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          for base in \
+            "https://download.blender.org/release/${BLENDER_SERIES}" \
+            "https://mirrors.ocf.berkeley.edu/blender/release/${BLENDER_SERIES}" \
+            "https://ftp.nluug.nl/pub/graphics/blender/release/${BLENDER_SERIES}"; do
+            echo "try $base/$TARBALL"
+            if curl -fL --retry 3 -A "Mozilla/5.0" -o /tmp/blender.tar.xz "$base/$TARBALL"; then
+              break
+            fi
+          done
+          mkdir -p ~/blender
+          tar -xJf /tmp/blender.tar.xz -C ~/blender --strip-components=1
+          ~/blender/blender --version
+
+      - name: Run modeling script (headless)
+        run: |
+          SCRIPT="${{ inputs.script || 'build_gate.py' }}"
+          ~/blender/blender -b --factory-startup \
+            --python "tools/blender/${SCRIPT}" 2>&1 | tee /tmp/blender.log
+          grep -E "\[blender\] (triangles|exported|rendered)" /tmp/blender.log
+
+      - name: Upload GLB + preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-models
+          path: |
+            assets/models/blender/*.glb
+            docs/blender_preview_*.png
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Commit back to repo
+        if: inputs.commit_back
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add assets/models/blender/ docs/blender_preview_*.png
+          git diff --cached --quiet && echo "no changes" && exit 0
+          git commit -m "Blender 云端建模产物（${{ inputs.script }}）"
+          git push
