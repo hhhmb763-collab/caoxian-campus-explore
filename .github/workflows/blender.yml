@@ -4,18 +4,33 @@ name: Blender Models
 # 公开仓库标准 runner 免费不限量：4 vCPU / 16GB RAM / 14GB SSD，
 # 单 job 上限 6 小时。无 GPU：建模脚本纯 CPU，预览渲染 Cycles CPU
 # 低采样（EEVEE 需 OpenGL，runner 上不可靠，不用）。
-# 全校 14 栋建筑 + 操场看台共 15 个 slug matrix 并行建模
-# （tools/blender/build_building.py -- <slug>），各自出 artifact
-# blender-<slug>（GLB + 预览图）；collect job 合并后统一提交回仓库，
-# 避免并行 job 互相 push 冲突。校门 build_gate.py 已完成，不在本
-# matrix 内（需重跑时手动在本地/临时改脚本触发，见 docs/blender-cli.md）。
-# push tools/blender/** 时自动跑并默认提交回仓库：提交只改
-# assets/models/blender/ 与 docs/blender_preview_*.png，不命中
-# tools/blender/** 路径过滤，不会无限循环触发。
+#
+# 两条独立 matrix 并行线（changes job 按 push 的 diff 路由，避免
+# 改道具脚本时重跑已建完的 15 栋建筑，反之亦然）：
+#   build  建筑 15 slug（tools/blender/build_building.py -- <slug>）
+#   props  载具/道具/家具/动物 27 slug（tools/blender/build_prop.py）
+# 路由规则（push 时）：
+#   build_prop.py 变更                    -> 只跑 props
+#   build_building.py / build_gate.py 变更 -> 只跑 build
+#   common.py 变更（两线共用）             -> 两线都跑
+#   blender.yml 单独变更                   -> 两线都跑（验证新 workflow）
+#   blender.yml 与 build_prop.py 同推      -> 只跑 props（扩 matrix 场景；
+#     若同推还改了建筑 matrix，手动 workflow_dispatch target=buildings 补跑）
+#   无法判定 diff（首推/强推）             -> 两线都跑
+# 手动触发用 target 输入选 all/buildings/props。
+# collect 合并两线 artifact 后统一提交回仓库，避免并行 job 互相
+# push 冲突；提交只改 assets/models/blender/ 与
+# docs/blender_preview_*.png，不命中 tools/blender/** 路径过滤，
+# 不会无限循环触发。校门 build_gate.py 已完成，不在 matrix 内。
 
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: "建模范围"
+        type: choice
+        options: [all, buildings, props]
+        default: all
       commit_back:
         description: "把 GLB 与预览图提交回仓库"
         type: boolean
@@ -38,8 +53,70 @@ env:
   BLENDER_SERIES: "Blender4.2"
 
 jobs:
+  changes:
+    name: route-changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      buildings: ${{ steps.route.outputs.buildings }}
+      props: ${{ steps.route.outputs.props }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide which matrix lines to run
+        id: route
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGET: ${{ inputs.target }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -e
+          buildings=false
+          props=false
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            case "$TARGET" in
+              buildings) buildings=true ;;
+              props) props=true ;;
+              *) buildings=true; props=true ;;
+            esac
+          elif [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
+               || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "cannot diff push range, run both lines"
+            buildings=true; props=true
+          else
+            files=$(git diff --name-only "$BEFORE" "$AFTER")
+            echo "changed files:"; echo "$files"
+            has() { echo "$files" | grep -qx "$1"; }
+            if has "tools/blender/common.py"; then
+              buildings=true; props=true
+            fi
+            if has "tools/blender/build_prop.py"; then
+              props=true
+            fi
+            if has "tools/blender/build_building.py" \
+               || has "tools/blender/build_gate.py"; then
+              buildings=true
+            fi
+            if has ".github/workflows/blender.yml" \
+               && ! has "tools/blender/build_prop.py"; then
+              buildings=true; props=true
+            fi
+            if [ "$buildings" = false ] && [ "$props" = false ]; then
+              echo "no modeling script changed, run both lines to be safe"
+              buildings=true; props=true
+            fi
+          fi
+          echo "buildings=$buildings props=$props"
+          echo "buildings=$buildings" >> "$GITHUB_OUTPUT"
+          echo "props=$props" >> "$GITHUB_OUTPUT"
+
   build:
     name: build-${{ matrix.slug }}
+    needs: changes
+    if: needs.changes.outputs.buildings == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -112,15 +189,105 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  props:
+    name: prop-${{ matrix.slug }}
+    needs: changes
+    if: needs.changes.outputs.props == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        slug:
+          - ebike
+          - car
+          - helicopter
+          - tree_round
+          - tree_pine
+          - tree_willow
+          - streetlight
+          - basketball_hoop
+          - backpack
+          - bench
+          - trash_bin
+          - flagpole
+          - bulletin_board
+          - soccer_goal
+          - desk_chair
+          - bunk_bed
+          - canteen_table
+          - blackboard
+          - shrub
+          - flower_cluster
+          - umbrella
+          - cat
+          - dog
+          - bird
+          - snowman
+          - bike_rack
+          - fire_hydrant
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blender
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+
+      - name: Install Blender (cache miss)
+        if: steps.cache-blender.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          TARBALL="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          for base in \
+            "https://download.blender.org/release/${BLENDER_SERIES}" \
+            "https://mirrors.ocf.berkeley.edu/blender/release/${BLENDER_SERIES}" \
+            "https://ftp.nluug.nl/pub/graphics/blender/release/${BLENDER_SERIES}"; do
+            echo "try $base/$TARBALL"
+            if curl -fL --retry 3 -A "Mozilla/5.0" -o /tmp/blender.tar.xz "$base/$TARBALL"; then
+              break
+            fi
+          done
+          mkdir -p ~/blender
+          tar -xJf /tmp/blender.tar.xz -C ~/blender --strip-components=1
+          ~/blender/blender --version
+
+      - name: Run modeling script (headless)
+        run: |
+          set -o pipefail
+          ~/blender/blender -b --factory-startup --python-exit-code 1 \
+            --python tools/blender/build_prop.py -- ${{ matrix.slug }} \
+            2>&1 | tee /tmp/blender.log
+          grep -E "\[blender\] (triangles|exported|rendered|godot_bounds)" /tmp/blender.log
+
+      - name: Upload GLB + preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-${{ matrix.slug }}
+          path: |
+            assets/models/blender/${{ matrix.slug }}.glb
+            docs/blender_preview_${{ matrix.slug }}.png
+          if-no-files-found: error
+          retention-days: 30
+
   collect:
     name: collect-and-commit
-    needs: build
+    needs: [changes, build, props]
+    # 任一线成功且另一线成功或被路由跳过时合并；任一线失败则不提交
+    # 半成品（失败 slug 修复后重推即可，成功产物在 artifact 里保留30天）。
+    if: >-
+      always() &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+      (needs.props.result == 'success' || needs.props.result == 'skipped') &&
+      (needs.build.result == 'success' || needs.props.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download all building artifacts
+      - name: Download all modeling artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: blender-*
@@ -130,7 +297,7 @@ jobs:
       - name: List collected products
         run: |
           ls -la assets/models/blender/
-          ls -la docs/blender_preview_*.png
+          ls docs/blender_preview_*.png
           echo "GLB count: $(ls assets/models/blender/*.glb | wc -l)"
           echo "Preview count: $(ls docs/blender_preview_*.png | wc -l)"
 
@@ -146,7 +313,7 @@ jobs:
             echo "no changes"
             exit 0
           fi
-          git commit -m "Blender 云端建模产物（全校建筑+看台 matrix 并行）"
+          git commit -m "Blender 云端建模产物（建筑/载具道具 matrix 并行）"
           for i in 1 2 3; do
             git pull --rebase origin main && git push && break
             echo "push retry $i"
