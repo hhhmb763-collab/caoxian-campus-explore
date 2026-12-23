@@ -99,6 +99,7 @@ var _body_mesh: MeshInstance3D # 校服换色目标（body-mesh）
 var _body_src_mesh: Mesh # 原始网格（换色重映射的源）
 var _backpack_mat: StandardMaterial3D # 书包主色（随校服换色）
 var _backpack_trim_mi: MeshInstance3D # 书包点缀网格（换装时重建顶点色）
+var _pack_glb_mats: Dictionary = {} # 精细版 GLB 书包复制材质（换装改色）
 var _backpack_strap_depth: float = 0.245
 var _skeleton: Skeleton3D
 var _model_inst: Node3D
@@ -263,6 +264,11 @@ func set_uniform(uniform: int) -> void:
 	if _backpack_trim_mi != null:
 		_backpack_trim_mi.mesh = NPC._backpack_mesh(
 			NPC._backpack_parts(_backpack_strap_depth, true), _backpack_colors(true))
+	if not _pack_glb_mats.is_empty(): # GLB 书包换装改色
+		var cols := _backpack_colors(false)
+		for pair in [["main", cols[0]], ["trim", cols[1]], ["accent", cols[3]]]:
+			if _pack_glb_mats.has(pair[0]):
+				(_pack_glb_mats[pair[0]] as BaseMaterial3D).albedo_color = pair[1]
 	for key in ["torso", "arm_l_mesh", "arm_r_mesh"]:
 		if _fallback_limbs.has(key):
 			var mi := _fallback_limbs[key] as MeshInstance3D
@@ -616,23 +622,36 @@ func _build_accessories() -> void:
 	_pack_sway = Node3D.new()
 	_pack_sway.name = "BackpackSway"
 	_pack_base.add_child(_pack_sway)
-	var parts := NPC._backpack_parts(_backpack_strap_depth, true)
-	var main_mi := MeshInstance3D.new()
-	main_mi.name = "BackpackMain"
-	main_mi.mesh = NPC._backpack_mesh(parts,
-		[_backpack_colors(false)[0], null, null, null, null, null])
-	main_mi.material_override = _backpack_mat
-	main_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	_pack_sway.add_child(main_mi)
-	_backpack_trim_mi = MeshInstance3D.new()
-	_backpack_trim_mi.name = "BackpackTrim"
-	_backpack_trim_mi.mesh = NPC._backpack_mesh(parts, _backpack_colors(true))
-	var trim_mat := StandardMaterial3D.new()
-	trim_mat.vertex_color_use_as_albedo = true
-	trim_mat.roughness = 0.88
-	trim_mat.metallic_specular = 0.35
-	_backpack_trim_mi.material_override = trim_mat
-	_pack_sway.add_child(_backpack_trim_mi)
+	# 精细版 GLB 书包（真实人物肩带深度才适用，Q 版回退程序化）：
+	# 挂同一绑骨基座+弹簧层，换装改复制材质色（见 set_uniform）。
+	var glb_pack := NPC.blender_backpack(_backpack_colors(false),
+		_backpack_strap_depth)
+	if not glb_pack.is_empty():
+		_pack_sway.add_child(glb_pack[0])
+		_pack_glb_mats = glb_pack[1]
+		_pack_base.visible = _third_person and not _backpack_suppressed
+		_pack_prev_valid = false
+		if _realistic:
+			return
+		# Q 版不会走到这里（strap_depth>0.4 已回退），防御性继续帽子段
+	else:
+		var parts := NPC._backpack_parts(_backpack_strap_depth, true)
+		var main_mi := MeshInstance3D.new()
+		main_mi.name = "BackpackMain"
+		main_mi.mesh = NPC._backpack_mesh(parts,
+			[_backpack_colors(false)[0], null, null, null, null, null])
+		main_mi.material_override = _backpack_mat
+		main_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		_pack_sway.add_child(main_mi)
+		_backpack_trim_mi = MeshInstance3D.new()
+		_backpack_trim_mi.name = "BackpackTrim"
+		_backpack_trim_mi.mesh = NPC._backpack_mesh(parts, _backpack_colors(true))
+		var trim_mat := StandardMaterial3D.new()
+		trim_mat.vertex_color_use_as_albedo = true
+		trim_mat.roughness = 0.88
+		trim_mat.metallic_specular = 0.35
+		_backpack_trim_mi.material_override = trim_mat
+		_pack_sway.add_child(_backpack_trim_mi)
 	_pack_base.visible = _third_person and not _backpack_suppressed
 	_pack_prev_valid = false
 	if _realistic:

@@ -29,8 +29,8 @@ var _yaw: float = 0.0
 var _player: Node3D
 var _joystick: VirtualJoystick
 var _visual: Node3D
-var _wheel_f: MeshInstance3D
-var _wheel_r: MeshInstance3D
+var _wheel_f: Node3D ## 前轮（程序化 MeshInstance 或 GLB 活动组枢轴）
+var _wheel_r: Node3D ## 后轮（同上）
 var _camera: Camera3D
 var _headlight: SpotLight3D
 var _light_on: bool = false
@@ -223,75 +223,112 @@ func _build_model() -> void:
 	var body: Color = body_colors[randi() % body_colors.size()]
 	var dark := Color.html("#1c1e22")
 	var chrome := Color.html("#c8ccd2")
-	# 车轮（前 -z，后 +z；车头朝 -z 与玩家朝向约定一致）
-	_wheel_f = _part(_visual, Vector3(0, 0.31, -0.62), Vector3(0.11, 0.62, 0.62), dark, Vector3(0, 0, PI / 2), true, "tire")
-	_wheel_r = _part(_visual, Vector3(0, 0.31, 0.58), Vector3(0.11, 0.62, 0.62), dark, Vector3(0, 0, PI / 2), true, "tire")
-	_part(_visual, Vector3(0, 0.31, -0.62), Vector3(0.14, 0.2, 0.2), chrome, Vector3(0, 0, PI / 2), true, "chrome")
-	_part(_visual, Vector3(0, 0.31, 0.58), Vector3(0.14, 0.24, 0.24), chrome, Vector3(0, 0, PI / 2), true, "chrome")
-	# 前叉 + 前挡泥板 + 车头罩 + 车灯
-	_part(_visual, Vector3(0, 0.72, -0.58), Vector3(0.07, 0.85, 0.07), chrome, Vector3(deg_to_rad(14), 0, 0), false, "chrome")
-	_part(_visual, Vector3(0, 0.66, -0.62), Vector3(0.2, 0.05, 0.55), body, Vector3.ZERO, false, "paint")
-	_part(_visual, Vector3(0, 0.98, -0.52), Vector3(0.34, 0.42, 0.22), body, Vector3(deg_to_rad(10), 0, 0), false, "paint")
-	var headlamp := _part(_visual, Vector3(0, 1.02, -0.65), Vector3(0.2, 0.16, 0.06), Color.html("#fff3b0"), Vector3.ZERO, false, "gauge")
-	_headlamp_mat = (headlamp.material_override as StandardMaterial3D).duplicate() as StandardMaterial3D
-	_headlamp_mat.emission_enabled = true
-	_headlamp_mat.emission = Color.html("#ffedb5")
-	_headlamp_mat.emission_energy_multiplier = 0.25 # 关灯时灯罩微亮，开灯 1.6
-	headlamp.material_override = _headlamp_mat
-	# 车把组（绕转向柱偏转，第三/第一人称都可见）：横把+握把+后视镜
-	# （镜面朝骑手）+仪表盘（数字速度）+双手握把/手臂（驾驶时显示）。
-	# 转向柱连杆：车头罩顶斜连到车把组（把位后移抬高，骑手前倾够把）
-	_limb(_visual, Vector3(0, 0.98, -0.50), Vector3(0, 1.27, -0.37),
-			0.035, chrome)
-	_steer_group = Node3D.new()
-	_steer_group.position = Vector3(0, 1.28, -0.36)
-	_visual.add_child(_steer_group)
-	_part(_steer_group, Vector3(0, 0.02, 0), Vector3(0.58, 0.045, 0.045), dark, Vector3.ZERO, false, "metal")
-	_part(_steer_group, Vector3(0, -0.06, 0.01), Vector3(0.07, 0.16, 0.07), chrome, Vector3.ZERO, false, "chrome")
-	for lr in [-1.0, 1.0]:
-		# 握把（橡胶套）+ 刹车拉杆
-		_part(_steer_group, Vector3(lr * 0.26, 0.02, 0), Vector3(0.16, 0.055, 0.055),
-				Color.html("#26282c"), Vector3(0, 0, PI / 2), true, "rubber")
-		_part(_steer_group, Vector3(lr * 0.24, 0.0, -0.07), Vector3(0.16, 0.015, 0.03),
-				chrome, Vector3(0, lr * deg_to_rad(18), 0), false, "chrome")
-		# 后视镜：支杆+镜壳+镜面（朝骑手 +z，浅蓝反光感）
-		_part(_steer_group, Vector3(lr * 0.3, 0.16, 0), Vector3(0.025, 0.26, 0.025), chrome, Vector3.ZERO, false, "chrome")
-		_part(_steer_group, Vector3(lr * 0.33, 0.31, 0), Vector3(0.17, 0.12, 0.03), dark)
-		_part(_steer_group, Vector3(lr * 0.33, 0.31, 0.018), Vector3(0.145, 0.095, 0.008),
-				Color.html("#bfe0f0"), Vector3.ZERO, false, "mirror")
-	# 仪表盘：壳体+自发光屏+数字速度（Label3D 朝骑手）
-	_part(_steer_group, Vector3(0, 0.09, -0.045), Vector3(0.3, 0.17, 0.05), dark,
-			Vector3(deg_to_rad(-18), 0, 0))
-	var screen_mat := StandardMaterial3D.new()
-	screen_mat.albedo_color = Color.html("#0a2e35")
-	screen_mat.emission_enabled = true
-	screen_mat.emission = Color.html("#19d3c5")
-	screen_mat.emission_energy_multiplier = 0.55
-	screen_mat.roughness = 0.25 # 仪表屏玻璃面
-	screen_mat.metallic_specular = 0.65
-	var screen := _part(_steer_group, Vector3(0, 0.098, -0.018),
-			Vector3(0.25, 0.125, 0.012), dark, Vector3(deg_to_rad(-18), 0, 0))
-	screen.material_override = screen_mat
-	_dash_label = Label3D.new()
-	_dash_label.text = "0 km/h"
-	_dash_label.font = WB.system_font()
-	_dash_label.font_size = 56
-	_dash_label.pixel_size = 0.0016
-	_dash_label.modulate = Color(0.75, 1.0, 0.98)
-	_dash_label.outline_size = 6
-	_dash_label.outline_modulate = Color(0, 0.15, 0.16, 0.9)
-	_dash_label.position = Vector3(0, 0.1, -0.008)
-	_dash_label.rotation.x = deg_to_rad(-18)
-	_steer_group.add_child(_dash_label)
-	for lr in [-1.0, 1.0]: # 仪表两侧转向指示灯
-		_part(_steer_group, Vector3(lr * 0.19, 0.05, -0.02), Vector3(0.035, 0.035, 0.02),
-				Color.html("#f2a81d"), Vector3.ZERO, false, "lamp_amber")
-	# 脚踏板（抬高加长对齐坐姿脚底）+ 车身主体 + 座椅（前移）+ 后备箱
-	_part(_visual, Vector3(0, 0.435, -0.12), Vector3(0.4, 0.07, 0.72), dark, Vector3.ZERO, false, "rubber")
-	_part(_visual, Vector3(0, 0.52, 0.32), Vector3(0.42, 0.5, 0.72), body, Vector3.ZERO, false, "paint")
-	_part(_visual, Vector3(0, 0.86, 0.18), Vector3(0.4, 0.14, 0.78), dark, Vector3.ZERO, false, "seat")
-	_part(_visual, Vector3(0, 0.98, 0.78), Vector3(0.42, 0.34, 0.4), body, Vector3.ZERO, false, "paint")
-	_part(_visual, Vector3(0, 0.72, 0.98), Vector3(0.24, 0.1, 0.05), Color.html("#d92b2b"), Vector3.ZERO, false, "lamp_tail")
+	# 精细版 ebike GLB（车头 -z/原点地面中心/轮心/座面/车把枢轴与
+	# 程序化逐项对齐）：车身/双轮/车把组换 GLB，活动组 wheel_f/
+	# wheel_r 绕 X 滚动、steer 绕 Y 偏转接原动画；骑手/FP 手臂/仪表
+	# 数字/车灯光源/接触暗角/碰撞/驾驶逻辑全保留。缺失回退程序化。
+	if BlenderProps.usable("ebike"):
+		var inst := BlenderProps.instantiate("ebike")
+		_visual.add_child(inst)
+		var mats := BlenderProps.recolor(inst,
+			{"paint": body, "lamp_head": Color.html("#fff3b0")})
+		if mats.has("lamp_head"):
+			_headlamp_mat = mats["lamp_head"]
+			_headlamp_mat.emission_enabled = true
+			_headlamp_mat.emission = Color.html("#ffedb5")
+			_headlamp_mat.emission_energy_multiplier = 0.25
+		_wheel_f = BlenderProps.wrap_group(inst, "wheel_f")
+		_wheel_r = BlenderProps.wrap_group(inst, "wheel_r")
+		_steer_group = BlenderProps.wrap_group(inst, "steer")
+		if _wheel_f == null:
+			_wheel_f = Node3D.new()
+		if _wheel_r == null:
+			_wheel_r = Node3D.new()
+		if _steer_group == null:
+			_steer_group = Node3D.new()
+			_steer_group.position = Vector3(0, 1.28, -0.36)
+			_visual.add_child(_steer_group)
+		_dash_label = Label3D.new()
+		_dash_label.text = "0 km/h"
+		_dash_label.font = WB.system_font()
+		_dash_label.font_size = 56
+		_dash_label.pixel_size = 0.0016
+		_dash_label.modulate = Color(0.75, 1.0, 0.98)
+		_dash_label.outline_size = 6
+		_dash_label.outline_modulate = Color(0, 0.15, 0.16, 0.9)
+		_dash_label.position = Vector3(0, 0.1, -0.008)
+		_dash_label.rotation.x = deg_to_rad(-18)
+		_steer_group.add_child(_dash_label)
+	else:
+		# 车轮（前 -z，后 +z；车头朝 -z 与玩家朝向约定一致）
+		_wheel_f = _part(_visual, Vector3(0, 0.31, -0.62), Vector3(0.11, 0.62, 0.62), dark, Vector3(0, 0, PI / 2), true, "tire")
+		_wheel_r = _part(_visual, Vector3(0, 0.31, 0.58), Vector3(0.11, 0.62, 0.62), dark, Vector3(0, 0, PI / 2), true, "tire")
+		_part(_visual, Vector3(0, 0.31, -0.62), Vector3(0.14, 0.2, 0.2), chrome, Vector3(0, 0, PI / 2), true, "chrome")
+		_part(_visual, Vector3(0, 0.31, 0.58), Vector3(0.14, 0.24, 0.24), chrome, Vector3(0, 0, PI / 2), true, "chrome")
+		# 前叉 + 前挡泥板 + 车头罩 + 车灯
+		_part(_visual, Vector3(0, 0.72, -0.58), Vector3(0.07, 0.85, 0.07), chrome, Vector3(deg_to_rad(14), 0, 0), false, "chrome")
+		_part(_visual, Vector3(0, 0.66, -0.62), Vector3(0.2, 0.05, 0.55), body, Vector3.ZERO, false, "paint")
+		_part(_visual, Vector3(0, 0.98, -0.52), Vector3(0.34, 0.42, 0.22), body, Vector3(deg_to_rad(10), 0, 0), false, "paint")
+		var headlamp := _part(_visual, Vector3(0, 1.02, -0.65), Vector3(0.2, 0.16, 0.06), Color.html("#fff3b0"), Vector3.ZERO, false, "gauge")
+		_headlamp_mat = (headlamp.material_override as StandardMaterial3D).duplicate() as StandardMaterial3D
+		_headlamp_mat.emission_enabled = true
+		_headlamp_mat.emission = Color.html("#ffedb5")
+		_headlamp_mat.emission_energy_multiplier = 0.25 # 关灯时灯罩微亮，开灯 1.6
+		headlamp.material_override = _headlamp_mat
+		# 车把组（绕转向柱偏转，第三/第一人称都可见）：横把+握把+后视镜
+		# （镜面朝骑手）+仪表盘（数字速度）+双手握把/手臂（驾驶时显示）。
+		# 转向柱连杆：车头罩顶斜连到车把组（把位后移抬高，骑手前倾够把）
+		_limb(_visual, Vector3(0, 0.98, -0.50), Vector3(0, 1.27, -0.37),
+				0.035, chrome)
+		_steer_group = Node3D.new()
+		_steer_group.position = Vector3(0, 1.28, -0.36)
+		_visual.add_child(_steer_group)
+		_part(_steer_group, Vector3(0, 0.02, 0), Vector3(0.58, 0.045, 0.045), dark, Vector3.ZERO, false, "metal")
+		_part(_steer_group, Vector3(0, -0.06, 0.01), Vector3(0.07, 0.16, 0.07), chrome, Vector3.ZERO, false, "chrome")
+		for lr in [-1.0, 1.0]:
+			# 握把（橡胶套）+ 刹车拉杆
+			_part(_steer_group, Vector3(lr * 0.26, 0.02, 0), Vector3(0.16, 0.055, 0.055),
+					Color.html("#26282c"), Vector3(0, 0, PI / 2), true, "rubber")
+			_part(_steer_group, Vector3(lr * 0.24, 0.0, -0.07), Vector3(0.16, 0.015, 0.03),
+					chrome, Vector3(0, lr * deg_to_rad(18), 0), false, "chrome")
+			# 后视镜：支杆+镜壳+镜面（朝骑手 +z，浅蓝反光感）
+			_part(_steer_group, Vector3(lr * 0.3, 0.16, 0), Vector3(0.025, 0.26, 0.025), chrome, Vector3.ZERO, false, "chrome")
+			_part(_steer_group, Vector3(lr * 0.33, 0.31, 0), Vector3(0.17, 0.12, 0.03), dark)
+			_part(_steer_group, Vector3(lr * 0.33, 0.31, 0.018), Vector3(0.145, 0.095, 0.008),
+					Color.html("#bfe0f0"), Vector3.ZERO, false, "mirror")
+		# 仪表盘：壳体+自发光屏+数字速度（Label3D 朝骑手）
+		_part(_steer_group, Vector3(0, 0.09, -0.045), Vector3(0.3, 0.17, 0.05), dark,
+				Vector3(deg_to_rad(-18), 0, 0))
+		var screen_mat := StandardMaterial3D.new()
+		screen_mat.albedo_color = Color.html("#0a2e35")
+		screen_mat.emission_enabled = true
+		screen_mat.emission = Color.html("#19d3c5")
+		screen_mat.emission_energy_multiplier = 0.55
+		screen_mat.roughness = 0.25 # 仪表屏玻璃面
+		screen_mat.metallic_specular = 0.65
+		var screen := _part(_steer_group, Vector3(0, 0.098, -0.018),
+				Vector3(0.25, 0.125, 0.012), dark, Vector3(deg_to_rad(-18), 0, 0))
+		screen.material_override = screen_mat
+		_dash_label = Label3D.new()
+		_dash_label.text = "0 km/h"
+		_dash_label.font = WB.system_font()
+		_dash_label.font_size = 56
+		_dash_label.pixel_size = 0.0016
+		_dash_label.modulate = Color(0.75, 1.0, 0.98)
+		_dash_label.outline_size = 6
+		_dash_label.outline_modulate = Color(0, 0.15, 0.16, 0.9)
+		_dash_label.position = Vector3(0, 0.1, -0.008)
+		_dash_label.rotation.x = deg_to_rad(-18)
+		_steer_group.add_child(_dash_label)
+		for lr in [-1.0, 1.0]: # 仪表两侧转向指示灯
+			_part(_steer_group, Vector3(lr * 0.19, 0.05, -0.02), Vector3(0.035, 0.035, 0.02),
+					Color.html("#f2a81d"), Vector3.ZERO, false, "lamp_amber")
+		# 脚踏板（抬高加长对齐坐姿脚底）+ 车身主体 + 座椅（前移）+ 后备箱
+		_part(_visual, Vector3(0, 0.435, -0.12), Vector3(0.4, 0.07, 0.72), dark, Vector3.ZERO, false, "rubber")
+		_part(_visual, Vector3(0, 0.52, 0.32), Vector3(0.42, 0.5, 0.72), body, Vector3.ZERO, false, "paint")
+		_part(_visual, Vector3(0, 0.86, 0.18), Vector3(0.4, 0.14, 0.78), dark, Vector3.ZERO, false, "seat")
+		_part(_visual, Vector3(0, 0.98, 0.78), Vector3(0.42, 0.34, 0.4), body, Vector3.ZERO, false, "paint")
+		_part(_visual, Vector3(0, 0.72, 0.98), Vector3(0.24, 0.1, 0.05), Color.html("#d92b2b"), Vector3.ZERO, false, "lamp_tail")
 	# 真实比例骑手：座面高 0.93、pelvis 约 (0,1.04,0.16)，前倾 25° 双臂
 	# IK 握把（握把 ±0.26/1.30/-0.36），脚踏板面 0.47，书包绑骨在背
 	# 不穿尾箱（尾箱前沿 z=0.58）。第一人称隐藏骑手、只留 FP 手臂。
@@ -816,6 +853,7 @@ class SedanCar:
 	var _wheel_pivot_pos := Vector3(0.55, 1.66, 0.12) ## 方向盘枢轴（车内坐标）
 	var _body_meshes: Array[MeshInstance3D] = [] ## 完整车体（停放显示）
 	var _body_cutout: MeshInstance3D ## 车窗镂空车体（驾驶第三人称显示）
+	var _glass_nodes: Array[MeshInstance3D] = [] ## GLB 玻璃件（FP 隐藏防 tint）
 	var _interior: Node3D
 	var _driver: VehicleDriver ## 真实比例驾驶员（书包隐藏防穿靠背）
 	var _uniform: int = 0
@@ -838,31 +876,73 @@ class SedanCar:
 		_body_root = Node3D.new()
 		_body_root.name = "BodyRoot"
 		add_child(_body_root)
-		var scene: PackedScene = load("res://assets/models/kenney-sedan.glb")
-		if scene != null:
-			var model: Node3D = scene.instantiate()
-			model.name = "SedanModel"
-			model.scale = Vector3.ONE * 1.8 # 长约 4.6m
-			model.position.y = 0.16
-			_body_root.add_child(model)
-			_collect_wheels(model)
-			_apply_tint(model, tint)
-			var stack: Array[Node] = [model]
-			while not stack.is_empty():
-				var n: Node = stack.pop_back()
-				if n is MeshInstance3D and str(n.name) == "body":
-					_body_meshes.append(n as MeshInstance3D)
-				for c in n.get_children():
-					stack.append(c)
-			if not _body_meshes.is_empty():
-				_build_body_cutout(_body_meshes[0])
+		# 精细版 car GLB（车头 +z/原点=BodyRoot/轮底 0.16 内置/驾驶座
+		# +x/方向盘枢轴与程序化内饰逐项对齐，自带内饰+透明玻璃）：
+		# 替 Kenney 车体+程序化内饰，四轮活动组套前轮转向枢轴、
+		# steering 组接方向盘转动；驾驶员/FP 手臂/数字速度/接触暗角/
+		# 碰撞/驾驶逻辑全保留，第三人称透透明玻璃见驾驶员（无需镂空
+		# 车体），FP 只隐藏玻璃件。缺失回退 Kenney+程序化内饰。
+		var glb_car := false
+		if BlenderProps.usable("car"):
+			var inst := BlenderProps.instantiate("car")
+			if inst != null:
+				glb_car = true
+				_body_root.add_child(inst)
+				BlenderProps.recolor(inst, {"paint": tint})
+				_glass_nodes = BlenderProps.nodes_with_material(inst, "glass")
+				for gname in ["wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr"]:
+					var wheel := BlenderProps.wrap_group(inst, gname)
+					if wheel == null:
+						continue
+					_wheels.append(wheel)
+					if gname in ["wheel_fl", "wheel_fr"]:
+						var pivot := Node3D.new()
+						pivot.name = gname + "_pivot"
+						pivot.position = wheel.position
+						wheel.get_parent().add_child(pivot)
+						wheel.reparent(pivot)
+						wheel.position = Vector3.ZERO
+						_front_pivots.append(pivot)
+				_wheel_spin = BlenderProps.wrap_group(inst, "steering")
+				_interior = Node3D.new()
+				_interior.name = "InteriorGLB"
+				_body_root.add_child(_interior)
+				_dash_label = Label3D.new()
+				_dash_label.text = "0 km/h"
+				_dash_label.font = WB.system_font()
+				_dash_label.font_size = 64
+				_dash_label.pixel_size = 0.0018
+				_dash_label.modulate = Color(0.7, 0.95, 1.0)
+				_dash_label.position = Vector3(0.55, 1.88, 0.58)
+				_dash_label.rotation.y = PI
+				_interior.add_child(_dash_label)
+		if not glb_car:
+			var scene: PackedScene = load("res://assets/models/kenney-sedan.glb")
+			if scene != null:
+				var model: Node3D = scene.instantiate()
+				model.name = "SedanModel"
+				model.scale = Vector3.ONE * 1.8 # 长约 4.6m
+				model.position.y = 0.16
+				_body_root.add_child(model)
+				_collect_wheels(model)
+				_apply_tint(model, tint)
+				var stack: Array[Node] = [model]
+				while not stack.is_empty():
+					var n: Node = stack.pop_back()
+					if n is MeshInstance3D and str(n.name) == "body":
+						_body_meshes.append(n as MeshInstance3D)
+					for c in n.get_children():
+						stack.append(c)
+				if not _body_meshes.is_empty():
+					_build_body_cutout(_body_meshes[0])
 		var cs := CollisionShape3D.new()
 		var box := BoxShape3D.new()
 		box.size = Vector3(2.1, 1.45, 4.5)
 		cs.shape = box
 		cs.position.y = 0.78
 		add_child(cs)
-		_build_interior()
+		if not glb_car:
+			_build_interior()
 		var contact := EBike._make_contact(Vector2(2.55, 5.05), 0.32)
 		_contact = contact[0]
 		_contact.position.y = 0.18
@@ -1298,6 +1378,8 @@ class SedanCar:
 				mi.visible = false
 		if _body_cutout != null:
 			_body_cutout.visible = tp_driving
+		for glass_mi in _glass_nodes: # GLB 玻璃 FP 隐藏，内饰/方向盘保留
+			glass_mi.visible = not (driving and _first_person)
 		if _driver != null:
 			_driver.visible = tp_driving
 			_driver.set_fp_arms_visible(driving and _first_person)

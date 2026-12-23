@@ -434,6 +434,15 @@ func _build_streetlights() -> void:
 	_lamp_pool_mat.albedo_color = Color(1.0, 0.82, 0.54, 0.0)
 	_lamp_pool_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	_lamp_pool_mat.render_priority = 2
+	# 精细版 streetlight GLB：杆高 6.0/灯臂 +x/灯头中心 (1.25,6.05,0)
+	# 与程序化逐项对齐，合并网格 MultiMesh 一批替 pole/arm/head 三批；
+	# 灯面材质 (streetlight_lamp) 替换为 _lamp_head_mat，昼夜 emission
+	# 驱动不变；halo/pool/Omni 池/点位过滤全保留。缺失回退三批程序化。
+	var lamp_glb_mesh: ArrayMesh = null
+	if BlenderProps.usable("streetlight"):
+		lamp_glb_mesh = BlenderProps.merged_mesh("streetlight", "lamp",
+			Color.WHITE, _lamp_head_mat)
+	var lamp_transforms: Array = []
 	var mms: Dictionary = {}
 	for key in ["pole", "arm", "head", "halo", "pool"]:
 		var mm := MultiMesh.new()
@@ -453,6 +462,7 @@ func _build_streetlights() -> void:
 		(mms["pole"] as MultiMesh).set_instance_transform(i,
 			Transform3D(Basis.IDENTITY, pos2 + Vector3(0, 3.0, 0)))
 		var yaw := atan2(-dir.y, dir.x)
+		lamp_transforms.append(Transform3D(Basis(Vector3.UP, yaw), pos2))
 		(mms["arm"] as MultiMesh).set_instance_transform(i,
 			Transform3D(Basis.from_euler(Vector3(0, yaw, 0)).scaled(Vector3(1.35, 0.09, 0.09)),
 				pos2 + Vector3(dir.x * 0.62, 5.95, dir.y * 0.62)))
@@ -462,7 +472,13 @@ func _build_streetlights() -> void:
 			Transform3D(Basis.IDENTITY, Vector3(head.x, 0.26, head.z)))
 	var mats: Dictionary = {"pole": pole_mat, "arm": pole_mat, "head": _lamp_head_mat,
 		"halo": _lamp_halo_mat, "pool": _lamp_pool_mat}
+	if lamp_glb_mesh != null:
+		BlenderProps.place_multimesh(self, "StreetlightGLB", lamp_glb_mesh,
+			lamp_transforms, [], Vector3.ZERO, 0.0, 0.0, true,
+			Vector3(2.0, 7.0, 2.0))
 	for key in mms.keys():
+		if lamp_glb_mesh != null and key in ["pole", "arm", "head"]:
+			continue
 		var mmi := MultiMeshInstance3D.new()
 		mmi.name = "Streetlight_" + key
 		mmi.multimesh = mms[key]
@@ -672,6 +688,20 @@ func _build_snowman(pos: Vector3) -> void:
 	var s := _rng.randf_range(0.72, 1.08)
 	root.scale = Vector3.ONE * s
 	_snowmen.add_child(root)
+	# 精细版 snowman GLB（朝 +z/原点地面/三段雪球同未缩放尺寸）：
+	# 位置/朝向/缩放/碰撞不变，围巾随机色保留（帽子固定款）；
+	# 缺失回退下方程序化拼装。
+	if BlenderProps.usable("snowman"):
+		var inst := BlenderProps.instantiate("snowman")
+		if inst != null:
+			var scarf_colors_g: Array[Color] = [Color(0.8, 0.16, 0.16),
+				Color(0.15, 0.35, 0.8), Color(0.9, 0.65, 0.1),
+				Color(0.15, 0.6, 0.35), Color(0.85, 0.45, 0.65)]
+			BlenderProps.recolor(inst, {"scarf":
+				scarf_colors_g[_rng.randi_range(0, scarf_colors_g.size() - 1)]})
+			root.add_child(inst)
+			_snowman_collision(root)
+			return
 	var snow_c := Color(0.96, 0.97, 1.0)
 	var black := Color(0.08, 0.08, 0.1)
 	# 三段雪球
@@ -711,7 +741,11 @@ func _build_snowman(pos: Vector3) -> void:
 			_snow_part(root, "sphere", Vector3(0, 2.08, 0), Vector3(0.7, 0.5, 0.7), scarf)
 			_snow_part(root, "sphere", Vector3(0, 2.36, 0), Vector3(0.2, 0.2, 0.2),
 				Color(0.96, 0.97, 1.0))
-	# 碰撞:一个球形(不穿模)
+	_snowman_collision(root)
+
+
+# 碰撞:一个球形(不穿模)，程序化/GLB 雪人共用
+func _snowman_collision(root: Node3D) -> void:
 	var body := StaticBody3D.new()
 	var cs := CollisionShape3D.new()
 	var shape := SphereShape3D.new()

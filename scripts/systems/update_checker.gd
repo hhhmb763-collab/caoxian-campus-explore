@@ -10,11 +10,11 @@ extends CanvasLayer
 ## 不一致自动换源重下；校验通过调起系统安装器（安卓 JavaClassWrapper +
 ## AndroidRuntime + FileProvider，见 _install_apk 注释的导出配置需求）。
 ## 无网/失败：自动检查静默，手动检查弹窗提示。
-## 双变体（v0.2.0，规划 §1）：Release 并列标准版（-arm64.apk）与高画质版
-## （-arm64-hq.apk），按当前实际渲染方法选包——mobile 选 -hq，其余选标准；
-## 高画质包在 Vulkan 不支持设备上回退 OpenGL 时实际方法非 mobile，
-## 更新会自动切回标准版（期望的回退）。旧版单 APK Release 无 -hq 时
-## 回退选唯一 arm64 包。SHA256 按所选包名在 SHA256SUMS 中匹配（双行）。
+## 单安装包（v0.3.1 起）：Release 只发 CaoxianCampus-v<版本>-arm64.apk
+## 一个包，标准/精细为包内版本模式设置，不再按渲染器选包。
+## 兼容旧双包 Release（-arm64.apk 与 -arm64-hq.apk 并列）时优先
+## 非 hq 单包；仅剩 -hq 资产时作最后回退。SHA256 按所选包名在
+## SHA256SUMS 中匹配。
 ##
 ## 集成：var uc := UpdateChecker.new(); add_child(uc)
 ##   uc.check_update(false)  # 启动自动（或 uc.start_auto_check(2.0) 延迟）
@@ -102,27 +102,26 @@ func _ready() -> void:
 static func current_version() -> String:
 	return str(ProjectSettings.get_setting("application/config/version", "0.0.0"))
 
-## 当前是否为高画质变体：实际渲染方法 mobile（Mobile Vulkan）才算，
-## 读实际生效值而非项目设置（官方文档 class_renderingserver
-## get_current_rendering_method；Vulkan 回退 OpenGL 时返回 gl_compatibility）。
-static func is_hq_variant() -> bool:
-	return RenderingServer.get_current_rendering_method() == "mobile"
-
-## 当前变体显示名（设置页/弹窗用）。
+## 当前版本模式显示名（弹窗用）：读 settings 发布的
+## ProjectSettings game/edition（standard/fine，默认标准版）。
 static func variant_name() -> String:
-	return "高画质版" if is_hq_variant() else "标准版"
+	return "精细版" if str(ProjectSettings.get_setting(
+		"game/edition", "standard")) == "fine" else "标准版"
 
-## Release 资产选包评分：变体匹配最高，arm64 次之，与资产顺序无关。
-## 高画质版资产名含 -hq；标准版为不含 -hq 的 arm64 包。
-static func _asset_score(asset_name: String, want_hq: bool) -> int:
+## Release 资产选包评分（单包）：CaoxianCampus-v<版本>-arm64.apk 最高，
+## 与资产顺序无关。旧双包 Release 的 -hq 包只作最后回退，
+## 不再按当前渲染器选包（标准/精细是包内设置，更新不改变模式）。
+static func _asset_score(asset_name: String) -> int:
 	var n := asset_name.to_lower()
 	if not n.ends_with(".apk"):
 		return -1
 	var score := 0
 	if n.contains("arm64"):
-		score += 2
-	if n.contains("-hq") == want_hq:
 		score += 4
+	if not n.contains("-hq"):
+		score += 2
+	if n.begins_with("caoxiancampus"):
+		score += 1
 	return score
 
 ## 版本比较：a>b 返回 1，相等 0，a<b 返回 -1（忽略 v 前缀与 -后缀）。
@@ -274,15 +273,14 @@ func _on_api_completed(result: int, code: int, _headers: PackedStringArray,
 		"apk_name": "", "apk_url": "", "apk_size": 0, "sums_url": "",
 		"variant": variant_name(),
 	}
-	# 按当前变体选包：mobile 选 -hq 资产，否则标准版；评分制保证
-	# 双 APK 并列时不被资产顺序带偏，旧单包 Release 回退唯一包。
-	var want_hq := is_hq_variant()
+	# 单包选包：只选 CaoxianCampus-v<版本>-arm64.apk；评分制保证
+	# 旧双包 Release 并列时优先非 hq 单包、不被资产顺序带偏。
 	var best_score := -1
 	for asset_v in rel.get("assets", []):
 		var asset := asset_v as Dictionary
 		var aname := str(asset.get("name", ""))
 		var aurl := str(asset.get("browser_download_url", ""))
-		var score := _asset_score(aname, want_hq)
+		var score := _asset_score(aname)
 		if score > best_score:
 			best_score = score
 			_info["apk_name"] = aname
@@ -524,7 +522,7 @@ static func _sha256_of_file(path: String) -> String:
 ## AndroidRuntime 单例取 Activity/Context，JavaClassWrapper.wrap 调 Java 类）：
 ## FileProvider.getUriForFile 生成 content:// URI + ACTION_VIEW + APK MIME +
 ## FLAG_GRANT_READ_URI_PERMISSION + FLAG_ACTIVITY_NEW_TASK。
-## 导出配置已由 CI 落地（v0.2.0，双变体都带）：preset custom_permissions
+## 导出配置已由 CI 落地（v0.2.0 起单包同样带）：preset custom_permissions
 ## 声明 REQUEST_INSTALL_PACKAGES；CI 给 Gradle 模板
 ## android/build/src/main/AndroidManifest.xml 注入
 ## androidx.core.content.FileProvider（authorities=<包名>.fileprovider，
@@ -532,7 +530,7 @@ static func _sha256_of_file(path: String) -> String:
 ## android.support.FILE_PROVIDER_PATHS -> @xml/file_paths），
 ## file_paths 为 <files-path name="updates" path="updates/"/>
 ## （user://updates 对应应用 files/updates，与 DOWNLOAD_DIR 一致）；
-## CI 断言双包 manifest/权限/dex 类齐全才发布。
+## CI 断言单包 manifest/权限/dex 类齐全才发布。
 ## 任一步失败（无单例/未授权先跳设置页/uri 为 null）回退 shell_open
 ## 与打开 Release 页，保证用户总能手动安装。真机待验证。
 func _install_apk(path: String) -> bool:

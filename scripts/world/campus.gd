@@ -5,9 +5,12 @@ extends RefCounted
 ## 坐标约定：原点=校园中心，x 向东，z 向南（北=-z），y 向上，1 单位=1 米。
 ## M2 范围：建筑外壳（墙面/窗带/屋顶/楼名牌）、道路、广场、操场、篮球场、停车场、围墙、校门基座。
 ## M3 再加：门洞/楼梯/室内；M4 再加：校门塔楼/看台/楼顶字/树木路灯等细节。
+## v0.3.1：build(use_blender) 默认 Blender 精细版外观（blender_buildings.gd），
+## 程序化生成保留碰撞/室内并作逐栋回退与设置回滚（见 build 注释）。
 
 static var _data: Dictionary = {}
 static var _parent: Node3D
+static var _use_blender_props: bool = false # 精细版静态道具 GLB 开关（build 入参）
 ## 地面视觉薄板注册表（v0.2.1 脚陷地修复）：道路/广场/操场等视觉薄板顶面
 ## 高于碰撞地面（基底草地顶面 0，校外 -0.05）6~30cm 且本身无碰撞，
 ## 玩家胶囊/NPC 按碰撞面站立时鞋底陷进视觉面（真机截图 (-39,129) 路面
@@ -174,8 +177,18 @@ static func slab(x: float, z: float, w: float, d: float, top: float, color: Colo
 	if not collide and top - ground_base > 0.001:
 		_ground_rects.append([x - w * 0.5, z - d * 0.5, x + w * 0.5, z + d * 0.5, top - ground_base])
 
-static func build(parent: Node3D) -> void:
+## use_blender 由 main 按版本模式传（edition=="fine" 才 true，
+## 默认标准版 false；参数默认值 true 仅供独立校验脚本直调）：
+## true 时逐栋查 BlenderBuildings
+## GLB 是否可用，可用栋经 WB.suppress_visual 抑制程序化外观视觉
+## （碰撞/室内/入口斜坡碰撞/植被队列保留），缺失栋整栋回退程序化；
+## Landmarks 同理逐部件抑制（广场恒程序化）；校门基座随 gate.glb 抑制。
+## WB.finalize() 后放置 GLB 外观壳体。use_blender=false 为程序化回滚，
+## 行为与旧版逐实例一致。
+static func build(parent: Node3D, use_blender: bool = true) -> void:
 	_parent = parent
+	_use_blender_props = use_blender
+	BlenderProps.reset_static()
 	_ground_rects.clear()
 	_ground_circles.clear()
 	WB.begin(parent)
@@ -195,16 +208,63 @@ static func build(parent: Node3D) -> void:
 				_basketball(a)
 	_sidewalks()
 	for b in buildings():
+		WB.suppress_visual = use_blender \
+			and BlenderBuildings.available(BlenderBuildings.slug_for_building(b))
 		_building(b)
-	Landmarks.build()
+	WB.suppress_visual = false
+	Landmarks.build(use_blender)
 	_perimeter()
+	WB.suppress_visual = use_blender and BlenderBuildings.available("gate")
 	_gate_base()
+	WB.suppress_visual = false
 	_outside()
 	_ground_details() # G3 井盖/排水/路缘/水洼/积雪斑（纯视觉，顶面贴各区域视觉面）
 	# G4 路缘（vegetation queue_curb_run）顶面脚底偏移并入注册表（见 vegetation）
 	for r_v in CampusVegetation.drain_curb_rects():
 		_ground_rects.append(r_v)
+	_fine_extras()
 	WB.finalize()
+	if use_blender:
+		BlenderBuildings.build(parent, buildings())
+		BlenderProps.flush_static(parent)
+
+## 精细版静态道具替换：GLB 可用时登记 MultiMesh 变换并抑制随后
+## 程序化视觉（碰撞保留，WB.suppress_visual 语义），返回是否已替换；
+## 调用方在道具程序化段后 _prop_end(active) 复位。GLB 缺失/标准版
+## 返回 false，程序化段原样生成。pos=道具地面中心（同 GLB 原点）。
+static func _prop_begin(slug: String, pos: Vector3, yaw: float = 0.0,
+		scale: float = 1.0) -> bool:
+	if not _use_blender_props or not BlenderProps.available(slug):
+		return false
+	BlenderProps.queue_static(slug, Transform3D(
+		Basis(Vector3.UP, yaw).scaled(Vector3.ONE * scale), pos))
+	WB.suppress_visual = true
+	return true
+
+
+static func _prop_end(active: bool) -> void:
+	if active:
+		WB.suppress_visual = false
+
+
+## 精细版新增件（无程序化对应，标准版不生成）：自行车棚×4（教学楼1
+## 南侧/宿舍南侧空地，开口朝南）+ 消防栓×4（人行道边）。仅 GLB
+## 可用时登记并加碰撞，缺失则整件不出现（不留隐形障碍）。
+static func _fine_extras() -> void:
+	if not _use_blender_props:
+		return
+	if BlenderProps.available("bike_rack"):
+		for pos in [Vector3(10, 0, 119), Vector3(56, 0, 119),
+				Vector3(-20, 0, -121), Vector3(70, 0, -121)]:
+			BlenderProps.queue_static("bike_rack", Transform3D(Basis.IDENTITY, pos))
+			WB.collide_box(pos + Vector3(0, 1.3, 0), Vector3(6.0, 2.6, 2.2))
+	if BlenderProps.available("fire_hydrant"):
+		for pos in [Vector3(-84, 0, 142), Vector3(85, 0, -96),
+				Vector3(-76, 0, -96), Vector3(73, 0, 124)]:
+			BlenderProps.queue_static("fire_hydrant",
+				Transform3D(Basis(Vector3.UP, pos.x * 0.37), pos))
+			WB.collide_box(pos + Vector3(0, 0.4, 0), Vector3(0.45, 0.8, 0.45))
+
 
 static func _campus_size() -> Vector2:
 	var sz: Array = data().get("meta", {}).get("campus_size", [427, 326])
@@ -330,19 +390,27 @@ static func _sidewalks() -> void:
 	# 校门前斑马线
 	for i in range(7):
 		_mark(-62 + i * 4.0, 146, 2.2, 7.0, 0.06)
-	# 宣传栏（广场两侧）+ 长椅/垃圾桶（程序化道具）
+	# 宣传栏（广场两侧）+ 长椅/垃圾桶：精细版逐件 GLB 替换
+	# （bulletin_board 长轴 z 双面朝 ±x / bench 靠背 -z / trash_bin，
+	# 原点地面中心同程序化底面，碰撞保留），缺失逐件回退程序化。
 	for i in range(4):
 		var bx := -78.0 if i % 2 == 0 else -14.0
 		var bz := 30.0 + i * 22.0
+		var bb := _prop_begin("bulletin_board", Vector3(bx, 0, bz))
 		WB.box(Vector3(bx, 1.25, bz), Vector3(0.18, 1.7, 4.6), col("frame"), true)
 		WB.box(Vector3(bx, 1.35, bz), Vector3(0.10, 1.35, 4.2), Color.html("#e8e4d8"))
 		WB.box(Vector3(bx, 2.25, bz), Vector3(0.5, 0.14, 5.0), col("roof"))
+		_prop_end(bb)
 	for i in range(10):
 		var px := -72.0 + (i % 2) * 52.0
 		var pz := 18.0 + i * 9.0
+		var bn := _prop_begin("bench", Vector3(px, 0, pz))
 		WB.box(Vector3(px, 0.48, pz), Vector3(1.9, 0.12, 0.55), col("wood"), true)
 		WB.box(Vector3(px, 0.78, pz - 0.28), Vector3(1.9, 0.5, 0.10), col("wood"))
+		_prop_end(bn)
+		var tb := _prop_begin("trash_bin", Vector3(px + 1.5, 0, pz), float(i) * 0.7)
 		WB.cyl(Vector3(px + 1.5, 0.38, pz), Vector3(0.55, 0.76, 0.55), Color.html("#3f6b4f"), true)
+		_prop_end(tb)
 
 static func _plaza(a: Dictionary) -> void:
 	var x := _f(a["x"])
@@ -459,14 +527,23 @@ static func _track(a: Dictionary) -> void:
 			WB.cyl(Vector3(lx, 7.0, lz), Vector3(0.32, 14.0, 0.32), col("frame"), true)
 			WB.box(Vector3(lx - sx * 0.8, 14.2, lz), Vector3(1.9, 0.7, 0.35), Color.html("#e8e4d8"), false, 0, "glow")
 	# v0.1.2 看台移至东侧:主席台前旗杆同步移至东侧看台前(x=168.8,红毯入口西侧)
+	# 看台前旗杆精细版换 flagpole GLB（原高 12m，GLB 全高 18.85，
+	# 等比缩 0.64 对齐原杆高；红旗朝 +x 同程序化西侧展开方向取舍：
+	# 程序化旗在杆西，GLB 旗朝东，旋转 PI 使旗回西侧）
+	var fp := _prop_begin("flagpole", Vector3(168.8, 0, z), PI, 0.64)
 	WB.cyl(Vector3(168.8, 6.0, z), Vector3(0.16, 12.0, 0.16), Color.html("#c9ced4"))
 	WB.box(Vector3(168.0, 11.2, z), Vector3(1.7, 1.1, 0.07), col("red"))
-	# 球门
+	_prop_end(fp)
+	# 球门（精细版 soccer_goal GLB：门口朝 -z/球网 +z，北门转 PI
+	# 使球网朝北；原无碰撞，替换后仍无碰撞）
 	for s in [-1.0, 1.0]:
 		var gz: float = z + s * 52.5
+		var sg := _prop_begin("soccer_goal", Vector3(x, 0, gz),
+			PI if s < 0.0 else 0.0)
 		WB.box(Vector3(x - 3.66, 1.22, gz), Vector3(0.15, 2.44, 0.15), col("white"))
 		WB.box(Vector3(x + 3.66, 1.22, gz), Vector3(0.15, 2.44, 0.15), col("white"))
 		WB.box(Vector3(x, 2.44, gz), Vector3(7.5, 0.15, 0.15), col("white"))
+		_prop_end(sg)
 	WB.label(str(a["name"]), Vector3(x, 8, z), 2.4)
 
 static func _basketball(a: Dictionary) -> void:
@@ -509,12 +586,18 @@ static func _basketball(a: Dictionary) -> void:
 						1.9, 0.2, 0.24, G_MARK, -sd * t)
 				# 绿色篮球架:立柱+斜撑+篮板（红方框）+篮筐,朝向场内
 				var hz: float = cz + sd * 13.1
+				# 精细版 basketball_hoop GLB（篮板朝 -z/筐在立柱 -z 侧
+				# 1.45m 同程序化；北端 sd=-1 筐朝场内 +z 故转 PI），
+				# 立柱碰撞保留，缺失回退程序化。
+				var hoop := _prop_begin("basketball_hoop", Vector3(cx, 0, hz),
+					PI if sd < 0.0 else 0.0)
 				WB.cyl(Vector3(cx, 1.95, hz), Vector3(0.26, 3.9, 0.26), Color.html("#2e6b4f"), true)
 				WB.box_rot(Vector3(cx, 3.55, hz - sd * 0.55), Vector3(0.16, 0.16, 1.5), Color.html("#2e6b4f"), Vector3(sd * 0.5, 0, 0))
 				WB.box(Vector3(cx, 3.45, hz - sd * 1.05), Vector3(1.8, 1.05, 0.1), col("white"))
 				WB.box(Vector3(cx, 3.3, hz - sd * 1.12), Vector3(0.75, 0.55, 0.06), Color.html("#c0392b"))
 				WB.box(Vector3(cx, 3.3, hz - sd * 1.14), Vector3(0.58, 0.4, 0.06), col("white"))
 				WB.cyl(Vector3(cx, 3.05, hz - sd * 1.45), Vector3(0.46, 0.07, 0.46), Color.html("#d96c2c"))
+				_prop_end(hoop)
 	WB.label(str(a["name"]), Vector3(x, 7, z), 2.2)
 
 ## G2 建筑半写实全校推广（14 栋，样板主楼/教学楼1 手法数据驱动推广）：
@@ -962,7 +1045,11 @@ static func _building(b: Dictionary) -> void:
 			WB.box(Vector3(cx + lr * w * 0.32, 3.10, fz + s * 1.6), Vector3(3.6, 0.05, 0.14),
 				Color.html("#ffe9c4"), false, 0, "glow")
 	# 入口步道 + 两侧绿篱（楼前硬化与绿化过渡；G4 灌木成簇替几何球+土带收边）
+	# 步道是地面硬化非建筑外观，Blender 抑制时保留视觉（脚底偏移登记同 slab）
+	var suppress_prev := WB.suppress_visual
+	WB.suppress_visual = false
 	slab(cx, fz + s * 8.5, 7.0, 12.0, 0.15, Color.html("#c9c2ae"), false, 0.1)
+	WB.suppress_visual = suppress_prev
 	for lr in [-1.0, 1.0]:
 		CampusVegetation.queue_box(Vector3(cx + lr * 4.6, 0.09, fz + s * 9.3),
 			Vector3(1.5, 0.18, 11.6), CampusVegetation.SOIL)
@@ -1011,10 +1098,14 @@ static func _gate_base() -> void:
 	WB.box(Vector3(gx, 7.2, gz), Vector3(34, 1.6, 1.2), col("roof"), true)
 	WB.sign_label("曹县高级技工学校", Vector3(gx, 7.2, gz + 0.75), 1.35, col("white"), 0.0)
 	WB.sign_label("曹县高级技工学校", Vector3(gx, 7.2, gz - 0.75), 1.35, col("white"), PI)
+	# 地面标线非建筑外观，gate.glb 抑制门楼时保留
+	var suppress_prev := WB.suppress_visual
+	WB.suppress_visual = false
 	for i in range(7):
 		_mark(gx - 18 + i * 6.0, gz + 9, 0.35, 12, 0.06, G_MARK_YELLOW)
 	for i in range(3):
 		_mark(gx, gz + 4.5 + i * 4.5, 36, 0.35, 0.06, G_MARK_YELLOW)
+	WB.suppress_visual = suppress_prev
 
 static func _outside() -> void:
 	# 校外环境（卫星图）：北/东农田、西北村庄、南侧绿地与水面

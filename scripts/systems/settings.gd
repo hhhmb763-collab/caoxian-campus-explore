@@ -16,6 +16,11 @@ extends RefCounted
 ## 持久化同存档，并同步写 ProjectSettings 供世界/人物侧读取：
 ##   streetlight_mode: String = "auto"|"on"|"off"
 ##   characters/model: String = "realistic"|"q"（切换后重启生效）
+## v0.3.1 单安装包版本模式 edition（默认 standard，用户手动切 fine）：
+##   standard=程序化建筑+Compatibility；fine=Blender 精细建筑+最高画质
+##   效果（重启时 best-effort 以 --rendering-method mobile 切 Vulkan，
+##   见 settings_panel 立即重启；失败则模型生效、渲染器保持 Compatibility）。
+##   持久化 display/edition，同步 ProjectSettings game/edition，重启生效。
 ## ProjectSettings 只写运行时值不落盘 project.godot，重启后由 load_settings 从存档恢复。
 ## 音量（总/音效/环境音 0~1 + 静音）同理持久化，并双写供 audio_manager 读取：
 ##   ProjectSettings audio/master、audio/sfx、audio/ambient（float 0~1）、audio/muted（bool）
@@ -28,6 +33,7 @@ const SAVE_PATH := "user://settings.cfg"
 const WEATHER_KEYS := ["sunny", "cloudy", "rain", "snow", "storm"] # CR-21 天气白名单
 const STREETLIGHT_MODES := ["auto", "on", "off"] # 路灯：自动（随昼夜）/常开/常关
 const CHARACTER_MODELS := ["realistic", "q"] # 人物模型：真实人物/Q版（回滚）
+const EDITIONS := ["standard", "fine"] # 版本模式：标准版（默认）/精细版，单安装包内切换
 const AUDIO_CFG_PATH := "user://audio.cfg" # 音量双写文件，供 audio_manager 读取
 const SETTINGS_VERSION := 3 # v2: aa_mode 去 FXAA 档；v3: 画质默认最高迁移（quality_user_set 标记）
 # 预设参数表：[渲染缩放, 阴影0关1低2高, 路人数, 抗锯齿0关1MSAA2x2MSAA4x, 可视距离m, 树木密度, 贴图0低1中2高]
@@ -47,6 +53,7 @@ var weather: String = "sunny" # 天气档位 sunny/cloudy/rain/snow/storm，默�
 var third_person: bool = true # 默认第三人称（可见校服角色），可切第一人称
 var streetlight_mode: String = "auto" # 路灯 auto/on/off，默认自动（夜晚亮）
 var character_model: String = "realistic" # 人物模型 realistic/q，默认真实人物，q 为回滚
+var edition: String = "standard" # 版本模式 standard/fine，默认标准版，手动切精细版重启生效
 var master_volume: float = 1.0 # 总音量 0~1
 var sfx_volume: float = 1.0 # 音效音量 0~1
 var ambient_volume: float = 1.0 # 环境音音量 0~1
@@ -80,6 +87,9 @@ func load_settings() -> void:
 		character_model = str(cfg.get_value("display", "character_model", "realistic"))
 		if not CHARACTER_MODELS.has(character_model):
 			character_model = "realistic"
+		edition = str(cfg.get_value("display", "edition", "standard"))
+		if not EDITIONS.has(edition):
+			edition = "standard"
 		master_volume = clampf(float(cfg.get_value("audio", "master", 1.0)), 0.0, 1.0)
 		sfx_volume = clampf(float(cfg.get_value("audio", "sfx", 1.0)), 0.0, 1.0)
 		ambient_volume = clampf(float(cfg.get_value("audio", "ambient", 1.0)), 0.0, 1.0)
@@ -143,6 +153,8 @@ func save_settings() -> void:
 		streetlight_mode = "auto"
 	if not CHARACTER_MODELS.has(character_model):
 		character_model = "realistic"
+	if not EDITIONS.has(edition):
+		edition = "standard"
 	master_volume = clampf(master_volume, 0.0, 1.0)
 	sfx_volume = clampf(sfx_volume, 0.0, 1.0)
 	ambient_volume = clampf(ambient_volume, 0.0, 1.0)
@@ -156,6 +168,7 @@ func save_settings() -> void:
 	cfg.set_value("display", "third_person", third_person)
 	cfg.set_value("display", "streetlight_mode", streetlight_mode)
 	cfg.set_value("display", "character_model", character_model)
+	cfg.set_value("display", "edition", edition)
 	cfg.set_value("display", "guard_easter_egg", guard_easter_egg)
 	cfg.set_value("audio", "master", master_volume)
 	cfg.set_value("audio", "sfx", sfx_volume)
@@ -193,6 +206,19 @@ func set_character_model(value: String) -> void:
 		_publish_project_settings()
 		save_settings()
 
+## 版本模式 standard/fine：持久化 + 写 ProjectSettings game/edition。
+## 建筑在启动时按该值生成（main 传 Campus.build use_blender=(edition=="fine")），
+## 切换后重启游戏生效；精细版重启时由设置面板 best-effort 带
+## --rendering-method mobile 重启尝试 Vulkan，标准版带 gl_compatibility。
+func set_edition(value: String) -> void:
+	if EDITIONS.has(value):
+		edition = value
+		_publish_project_settings()
+		save_settings()
+
+func is_fine_edition() -> bool:
+	return edition == "fine"
+
 ## 门卫彩蛋开关：持久化 + 写 ProjectSettings guard_easter_egg/enabled，
 ## 世界侧（guard_easter_egg.gd）经设置面板信号即时 set_enabled。
 func set_guard_easter_egg(on: bool) -> void:
@@ -224,6 +250,8 @@ func _publish_project_settings() -> void:
 		streetlight_mode if STREETLIGHT_MODES.has(streetlight_mode) else "auto")
 	ProjectSettings.set_setting("characters/model",
 		character_model if CHARACTER_MODELS.has(character_model) else "realistic")
+	ProjectSettings.set_setting("game/edition",
+		edition if EDITIONS.has(edition) else "standard")
 	ProjectSettings.set_setting("guard_easter_egg/enabled", guard_easter_egg)
 	ProjectSettings.set_setting("audio/master", clampf(master_volume, 0.0, 1.0))
 	ProjectSettings.set_setting("audio/sfx", clampf(sfx_volume, 0.0, 1.0))

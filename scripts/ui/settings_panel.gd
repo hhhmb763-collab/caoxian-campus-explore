@@ -3,6 +3,8 @@ extends CanvasLayer
 ## 设置面板：右上角「设置」按钮开关，半透明遮罩 + 居中滚动面板。
 ## 内容：帧率五档、画质五档 + 逐项参数（改任一项发 custom_param_changed，
 ## 协调者切自定义后回 bind 刷新档位显示）、天气五档、路灯三档、人物模型回滚开关、
+## 版本模式（单安装包标准版/精细版，默认标准，切换保存后重启生效，
+## 「立即重启」best-effort 带 --rendering-method 重启尝试切渲染器）、
 ## 音量（总/音效/环境音滑杆+静音，持久化并双写 ProjectSettings audio/* 与 user://audio.cfg）、
 ## FPS 性能悬浮窗开关、关于与更新（检测更新 + 更新日志）、
 ## 兼容性诊断（运行检测显示设备/GPU/内存/刷新率/变体渲染器/帧率画质与
@@ -28,6 +30,7 @@ signal log_reporting_toggled(on: bool) # 错误日志自动上报开关（默认
 signal log_upload_requested # 玩家点「上传日志/反馈问题」
 signal streetlight_mode_changed(mode: String) # auto/on/off，面板已持久化，世界侧重读 ProjectSettings 即时生效
 signal character_model_changed(model: String) # realistic/q，面板已持久化，重启游戏生效
+signal edition_changed(edition: String) # standard/fine，面板已持久化，重启游戏生效
 signal guard_easter_egg_toggled(on: bool) # 门卫追逃学彩蛋开关（默认开），面板已持久化，世界侧即时 set_enabled
 signal audio_param_changed(key: String, value: Variant) # master/sfx/ambient(float 0~1)/muted(bool)，面板已持久化+双写，audio_manager 重读即可
 signal update_check_requested # 玩家点「检测更新」（面板已动态调用 update_checker.check_update(true)）
@@ -43,6 +46,8 @@ const STREETLIGHT_KEYS: Array[String] = ["auto", "on", "off"]
 const STREETLIGHT_NAMES: Array[String] = ["自动", "开", "关"]
 const CHARACTER_KEYS: Array[String] = ["realistic", "q"]
 const CHARACTER_NAMES: Array[String] = ["真实人物", "Q版人物"]
+const EDITION_KEYS: Array[String] = ["standard", "fine"]
+const EDITION_NAMES: Array[String] = ["标准版", "精细版"]
 const CHANGELOG_PATH := "res://data/changelog.json"
 const UPDATE_CHECKER_PATH := "res://scripts/systems/update_checker.gd"
 
@@ -81,6 +86,11 @@ var _settings_ref: GameSettings # bind 保存的引用，路灯/人物模型直�
 var _streetlight_buttons: Array[Button] = []
 var _character_buttons: Array[Button] = []
 var _character_status: Label
+var _edition_buttons: Array[Button] = []
+var _edition_status: Label
+var _edition_restart_btn: Button
+var _running_edition: String = "" # 本次启动实际生效的版本模式（首次 bind 记录）
+var _pending_edition: String = "standard" # 已保存、待重启生效的版本模式
 var _master_slider: HSlider
 var _master_value: Label
 var _sfx_slider: HSlider
@@ -110,20 +120,22 @@ func _init() -> void:
 	_build_toggle_button() # 最后添加，保证在遮罩之上，面板打开时也能点它关闭
 	# 未 bind 前先按 GameSettings 默认值显示（默认最高画质），避免面板初值为空
 	_refresh(60, 2, "sunny", false, 1.0, 2, 40, 2, 600.0, 1.0, 2, "auto", "realistic",
-		1.0, 1.0, 1.0, false, true)
+		1.0, 1.0, 1.0, false, true, "standard")
 
 ## 用 settings 当前值刷新全部控件，不触发任何信号。
 func bind(settings: GameSettings) -> void:
 	if settings == null:
 		return
 	_settings_ref = settings
+	if _running_edition.is_empty():
+		_running_edition = settings.edition # 首次 bind 即启动生效值，之后切换只改 pending
 	_refresh(settings.fps, settings.quality_mode, settings.weather,
 		settings.perf_overlay, settings.render_scale, settings.shadow_level,
 		settings.npc_cap, settings.aa_mode, settings.view_distance,
 		settings.tree_density_val, settings.texture_quality,
 		settings.streetlight_mode, settings.character_model,
 		settings.master_volume, settings.sfx_volume, settings.ambient_volume,
-		settings.muted, settings.guard_easter_egg)
+		settings.muted, settings.guard_easter_egg, settings.edition)
 
 func _ready() -> void:
 	var lc := _log_center()
@@ -150,7 +162,9 @@ func toggle_panel() -> void:
 		_hint_label.text = GameSettings.refresh_rate_hint(_cur_fps)
 		_refresh_log_section()
 		var _rm := RenderingServer.get_current_rendering_method()
-		_version_label.text = "当前版本 v%s · %s（%s）" % [_current_version(), "高画质版" if _rm in ["mobile", "forward_plus"] else "标准版", _rm]
+		var _ed := _running_edition if not _running_edition.is_empty() else _pending_edition
+		_version_label.text = "当前版本 v%s · %s（渲染器 %s）" % [_current_version(),
+			EDITION_NAMES[EDITION_KEYS.find(_ed)] if EDITION_KEYS.has(_ed) else "标准版", _rm]
 		if _changelog_box.visible:
 			_rebuild_changelog() # 已展开时重读，拿到最新随包日志
 
@@ -187,7 +201,7 @@ func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 		streetlight_mode: String = "auto", character_model: String = "realistic",
 		master_volume: float = 1.0, sfx_volume: float = 1.0,
 		ambient_volume: float = 1.0, muted: bool = false,
-		guard_easter_egg: bool = true) -> void:
+		guard_easter_egg: bool = true, edition: String = "standard") -> void:
 	_refreshing = true
 	_cur_fps = fps
 	_hint_label.text = GameSettings.refresh_rate_hint(fps)
@@ -228,6 +242,10 @@ func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 	_ambient_value.text = "%d%%" % int(round(_ambient_slider.value))
 	_mute_check.set_pressed_no_signal(muted)
 	_guard_check.set_pressed_no_signal(guard_easter_egg)
+	_pending_edition = edition if EDITION_KEYS.has(edition) else "standard"
+	var edition_index: int = EDITION_KEYS.find(_pending_edition)
+	_select(_edition_buttons, edition_index if edition_index >= 0 else 0)
+	_refresh_edition_status()
 	_refreshing = false
 
 func _select(buttons: Array[Button], index: int) -> void:
@@ -312,6 +330,95 @@ func _on_character_toggled(on: bool, model: String) -> void:
 	_character_status.text = "已选择「%s」，重启游戏后生效。" % \
 		(CHARACTER_NAMES[idx] if idx >= 0 else model)
 	character_model_changed.emit(model)
+
+# ---------- 版本模式（单安装包标准/精细，保存后重启生效） ----------
+
+func _on_edition_toggled(on: bool, edition: String) -> void:
+	if not on or _refreshing:
+		return
+	_pending_edition = edition
+	if _settings_ref != null and _settings_ref.has_method("set_edition"):
+		_settings_ref.call("set_edition", edition) # 持久化 + ProjectSettings
+	else:
+		ProjectSettings.set_setting("game/edition", edition)
+	_refresh_edition_status()
+	edition_changed.emit(edition)
+
+
+func _refresh_edition_status() -> void:
+	if _edition_status == null:
+		return
+	var pending_name: String = EDITION_NAMES[EDITION_KEYS.find(_pending_edition)]
+	if _running_edition.is_empty() or _pending_edition == _running_edition:
+		_edition_status.text = "当前为%s。默认标准版：程序化建筑 + Compatibility（兼容性优先）；" \
+			% pending_name \
+			+ "精细版：Blender 精细建筑 + 最高画质效果，切换后重启游戏生效。"
+		_edition_restart_btn.visible = false
+	else:
+		_edition_status.text = "已保存为%s，重启游戏后生效。点「立即重启」尝试自动重启" \
+			% pending_name \
+			+ ("并切换 Vulkan（Mobile）渲染器" if _pending_edition == "fine"
+				else "并切回 Compatibility 渲染器") \
+			+ "；若自动重启失败请手动重启，版本模式仍会生效" \
+			+ ("，但渲染器可能保持 Compatibility。" if _pending_edition == "fine" else "。")
+		_edition_restart_btn.visible = true
+
+
+## 立即重启（best-effort，真机未验证）：精细版带
+## command_line_params=[--rendering-method, mobile] relaunch 尝试切
+## Vulkan，标准版带 gl_compatibility 切回。依据协调者核查：
+## OS.set_restart_on_exit 移动端无效；Godot Android activity 支持
+## intent extra command_line_params 与 onNewGodotInstanceRequested
+## 重启传参。任一步失败（无单例/Java 异常/intent 为空）只更新
+## 状态文案提示手动重启，绝不崩溃；edition 已在切换时落盘，
+## 手动重启后精细建筑仍生效，仅渲染器可能保持 Compatibility。
+func _on_edition_restart_pressed() -> void:
+	if _settings_ref != null:
+		_settings_ref.save_settings() # 重启前再落盘一次，防进程被杀丢切换
+	var method := "mobile" if _pending_edition == "fine" else "gl_compatibility"
+	if not OS.has_feature("android"):
+		# 桌面开发环境：set_restart_on_exit 在桌面有效，带渲染器参数重启
+		OS.set_restart_on_exit(true, PackedStringArray(["--rendering-method", method]))
+		get_tree().quit()
+		return
+	if _try_android_relaunch(method):
+		get_tree().quit() # 新实例已调起，结束当前实例完成重启
+	else:
+		_edition_status.text = "自动重启失败，请手动重启游戏：版本模式已保存、重启后生效" \
+			+ ("，精细建筑会加载，但渲染器可能保持 Compatibility。" \
+				if _pending_edition == "fine" else "。")
+		_edition_restart_btn.visible = false
+
+
+func _try_android_relaunch(method: String) -> bool:
+	if not Engine.has_singleton("AndroidRuntime") \
+			or not Engine.has_singleton("JavaClassWrapper"):
+		return false
+	var runtime: Variant = Engine.get_singleton("AndroidRuntime")
+	var wrapper: Variant = Engine.get_singleton("JavaClassWrapper")
+	if runtime == null or wrapper == null:
+		return false
+	var activity: Variant = runtime.getActivity()
+	if activity == null or wrapper.get_exception() != null:
+		return false
+	var pkg := str(activity.getPackageName())
+	var pm: Variant = activity.getPackageManager()
+	if pm == null or wrapper.get_exception() != null:
+		return false
+	var intent: Variant = pm.getLaunchIntentForPackage(pkg)
+	if intent == null or wrapper.get_exception() != null:
+		return false
+	intent.putExtra("command_line_params",
+		PackedStringArray(["--rendering-method", method]))
+	if wrapper.get_exception() != null:
+		return false
+	# NEW_TASK | CLEAR_TASK：以新任务栈 relaunch，配合 Godot 的
+	# onNewGodotInstanceRequested 让新实例按新渲染器参数启动
+	intent.addFlags(0x10000000 | 0x00008000)
+	if wrapper.get_exception() != null:
+		return false
+	activity.startActivity(intent)
+	return wrapper.get_exception() == null
 
 # ---------- 音量（直调 settings.set_audio_param 持久化+双写，同时发信号） ----------
 
@@ -866,6 +973,27 @@ func _build_panel() -> void:
 	_character_status = _make_label("切换后重启游戏生效。回滚：选「Q版人物」→重启游戏，即恢复旧版 Q 版人物（备份保留，无需重装）；想再用真实人物选回「真实人物」重启即可。", 16, Color(1, 1, 1, 0.7))
 	_character_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	content.add_child(_character_status)
+	content.add_child(_make_separator())
+
+	# 3c2. 版本模式：单安装包标准版（默认）/精细版，切换保存后重启生效
+	content.add_child(_make_section("版本模式"))
+	var edition_row := _make_option_row(content)
+	for i: int in range(EDITION_KEYS.size()):
+		var edition: String = EDITION_KEYS[i]
+		var ebtn: Button = _add_option(edition_row, EDITION_NAMES[i])
+		ebtn.toggled.connect(_on_edition_toggled.bind(edition))
+		_edition_buttons.append(ebtn)
+	_edition_status = _make_label("", 16, Color(1, 1, 1, 0.7))
+	_edition_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(_edition_status)
+	_edition_restart_btn = Button.new()
+	_edition_restart_btn.text = "立即重启"
+	_edition_restart_btn.focus_mode = Control.FOCUS_NONE
+	_edition_restart_btn.custom_minimum_size = Vector2(0, 58)
+	_style_button(_edition_restart_btn, 23)
+	_edition_restart_btn.visible = false
+	_edition_restart_btn.pressed.connect(_on_edition_restart_pressed)
+	content.add_child(_edition_restart_btn)
 	content.add_child(_make_separator())
 
 	# 3d. 音量：总音量/音效/环境音滑杆 + 静音开关

@@ -57,7 +57,7 @@ var _head_pitch: float = 0.0
 var _stick: Node3D ## 周期变距杆枢轴（随输入倾斜）
 var _collective: Node3D ## 总距杆枢轴（随升降输入倾斜，飞行员左侧）
 var _collective_tilt: float = 0.0
-var _glass: MeshInstance3D ## 座舱玻璃（透明，FP 隐藏）
+var _glass_nodes: Array[MeshInstance3D] = [] ## 座舱玻璃件（透明，FP 隐藏）
 var _cockpit: Node3D
 var _driver: VehicleDriver ## 真实比例飞行员（书包隐藏防穿靠背）
 var _uniform: int = 0
@@ -155,6 +155,59 @@ func _build_model() -> void:
 	_visual = Node3D.new()
 	_visual.position.y = 0.32
 	add_child(_visual)
+	# 精细版 helicopter GLB（机头 -z/原点=_visual/滑橇底 0.07/主旋翼
+	# 枢轴/尾桨/座面/周期杆枢轴与程序化逐项对齐，自带座舱内饰+透明
+	# 玻璃）：机身+座舱换 GLB，rotor_main/rotor_tail/stick/collective
+	# 活动组接原动画；飞行员/FP 手臂/数字仪表/探照灯/红闪/接触暗角/
+	# 碰撞/飞行逻辑全保留，FP 只隐藏玻璃件。缺失回退下方程序化。
+	if BlenderProps.usable("helicopter"):
+		var inst := BlenderProps.instantiate("helicopter")
+		if inst != null:
+			_visual.add_child(inst)
+			_rotor = BlenderProps.wrap_group(inst, "rotor_main")
+			_tail_rotor = BlenderProps.wrap_group(inst, "rotor_tail")
+			_stick = BlenderProps.wrap_group(inst, "stick")
+			_collective = BlenderProps.wrap_group(inst, "collective")
+			_glass_nodes = BlenderProps.nodes_with_material(inst, "glass")
+			_cockpit = Node3D.new()
+			_cockpit.name = "CockpitGLB"
+			_visual.add_child(_cockpit)
+			_dash_label = Label3D.new()
+			_dash_label.text = "0 km/h\n0 m"
+			_dash_label.font = WB.system_font()
+			_dash_label.font_size = 56
+			_dash_label.pixel_size = 0.0012
+			_dash_label.modulate = Color(0.75, 1.0, 0.9)
+			_dash_label.position = Vector3(-0.05, 1.74, -1.58)
+			_cockpit.add_child(_dash_label)
+			var lamp := SpotLight3D.new()
+			lamp.position = Vector3(0, 1.1, -2.25)
+			lamp.rotation_degrees = Vector3(-18, 0, 0)
+			lamp.spot_range = 40.0
+			lamp.spot_angle = 30.0
+			lamp.light_energy = 2.4
+			lamp.visible = false
+			lamp.name = "SearchLight"
+			_visual.add_child(lamp)
+			for lr in [-1.0, 1.0]:
+				var beacon := OmniLight3D.new()
+				beacon.position = Vector3(lr * 1.15, 2.1, 0.4)
+				beacon.light_color = Color(1.0, 0.2, 0.15)
+				beacon.light_energy = 0.0
+				beacon.omni_range = 6.0
+				beacon.name = "Beacon"
+				_visual.add_child(beacon)
+			_driver = VehicleDriver.new()
+			_driver.name = "Driver"
+			_driver.setup(_uniform, "heli")
+			_driver.position = Vector3(0.44, 0.67, -0.913)
+			_driver.rotation.y = PI
+			_visual.add_child(_driver)
+			_driver.set_backpack_visible(false)
+			_driver.build_fp_arms(_cockpit)
+			_update_driver_hands(0.0, 0.0, 0.0)
+			_refresh_driver_visibility()
+			return
 	var red := Color.html("#c62f2f")
 	var white := Color.html("#f2f3f5")
 	var dark := Color.html("#1c1e22")
@@ -172,8 +225,9 @@ func _build_model() -> void:
 		_part(_visual, Vector3(lr * 0.99, 0.95, -0.85), Vector3(0.07, 0.9, 2.2), red, Vector3.ZERO, 0, 0.55, "paint")
 		_part(_visual, Vector3(lr * 1.0, 1.28, -0.85), Vector3(0.075, 0.28, 2.2), white, Vector3.ZERO, 0, 0.55, "paint")
 	# 座舱玻璃（透明淡蓝，第三人称见飞行员；FP 隐藏防 tint 遮挡）
-	_glass = _part(_visual, Vector3(0, 1.85, -1.35), Vector3(2.05, 1.35, 2.3),
+	var glass_mi := _part(_visual, Vector3(0, 1.85, -1.35), Vector3(2.05, 1.35, 2.3),
 			glass, Vector3.ZERO, 2, 0.12)
+	_glass_nodes = [glass_mi]
 	var glass_mat := StandardMaterial3D.new()
 	glass_mat.albedo_color = Color(0.45, 0.68, 0.85, 0.26)
 	glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -182,8 +236,8 @@ func _build_model() -> void:
 	glass_mat.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
 	glass_mat.cull_mode = BaseMaterial3D.CULL_BACK
 	glass_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	_glass.material_override = glass_mat
-	_glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	glass_mi.material_override = glass_mat
+	glass_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_part(_visual, Vector3(0, 0.98, -1.5), Vector3(1.7, 0.45, 0.9), dark)
 	# 发动机舱 + 排气口
 	_part(_visual, Vector3(0, 2.62, 0.45), Vector3(1.5, 0.62, 2.2), white, Vector3.ZERO, 0, 0.4, "paint")
@@ -437,8 +491,8 @@ func _refresh_driver_visibility() -> void:
 	if _driver != null:
 		_driver.visible = driving and not _first_person
 		_driver.set_fp_arms_visible(driving and _first_person)
-	if _glass != null:
-		_glass.visible = not (driving and _first_person)
+	for glass_mi in _glass_nodes:
+		glass_mi.visible = not (driving and _first_person)
 
 ## 同步飞行员双手到杆头实际位置（visual 坐标）：右手周期杆、
 ## 左手总距杆，随输入倾斜跟随。lift_in 驱动总距杆倾斜。
@@ -648,8 +702,10 @@ func _physics_process(delta: float) -> void:
 	# 旋翼转速：驾驶中加速到全速，下机/自动落地后减速停转
 	var rotor_target := 1.0 if (driving or _auto_land) else 0.0
 	_rotor_speed = move_toward(_rotor_speed, rotor_target, delta / 2.6)
-	_rotor.rotation.y += ROTOR_FULL * _rotor_speed * delta
-	_tail_rotor.rotation.x += ROTOR_FULL * 4.2 * _rotor_speed * delta
+	if _rotor != null:
+		_rotor.rotation.y += ROTOR_FULL * _rotor_speed * delta
+	if _tail_rotor != null:
+		_tail_rotor.rotation.x += ROTOR_FULL * 4.2 * _rotor_speed * delta
 	# 红闪灯随旋翼转速闪烁
 	var blink: float = (0.4 + 0.4 * sin(Time.get_ticks_msec() * 0.012)) \
 			if _rotor_speed > 0.15 else 0.0

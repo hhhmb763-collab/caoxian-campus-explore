@@ -48,6 +48,7 @@ var _body_mesh: MeshInstance3D
 var _pack_base: Node3D
 var _pack_mat: StandardMaterial3D
 var _pack_trim_mi: MeshInstance3D
+var _pack_glb_mats: Dictionary = {} # 精细版 GLB 书包复制材质（换装改色）
 var _hand_target_l := Vector3(0.19, 0.87, 0.0)
 var _hand_target_r := Vector3(-0.19, 0.87, 0.0)
 var _has_hand_targets: bool = false
@@ -207,6 +208,12 @@ func _build_backpack() -> void:
 	_pack_mat.roughness = 0.88
 	_pack_mat.metallic_specular = 0.35
 	_pack_base = _spine_base(Vector3(0, 1.36, -0.13))
+	# 精细版 GLB 书包挂同一绑骨基座，换装改复制材质色
+	var glb_pack := NPC.blender_backpack(_backpack_colors(false), 0.245)
+	if not glb_pack.is_empty():
+		_pack_base.add_child(glb_pack[0])
+		_pack_glb_mats = glb_pack[1]
+		return
 	var parts := NPC._backpack_parts(0.245, true)
 	var main_mi := MeshInstance3D.new()
 	main_mi.name = "BackpackMain"
@@ -310,6 +317,11 @@ func _apply_uniform() -> void:
 	if _pack_trim_mi != null:
 		_pack_trim_mi.mesh = NPC._backpack_mesh(
 				NPC._backpack_parts(0.245, true), _backpack_colors(true))
+	if not _pack_glb_mats.is_empty():
+		var cols := _backpack_colors(false)
+		for pair in [["main", cols[0]], ["trim", cols[1]], ["accent", cols[3]]]:
+			if _pack_glb_mats.has(pair[0]):
+				(_pack_glb_mats[pair[0]] as BaseMaterial3D).albedo_color = pair[1]
 	if _fallback_torso_mi != null:
 		(_fallback_torso_mi.material_override as StandardMaterial3D).albedo_color = \
 				Color.html("#f0ece4") if _uniform == 0 else Color.html("#23262b")

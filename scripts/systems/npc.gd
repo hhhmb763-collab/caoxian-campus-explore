@@ -586,12 +586,16 @@ static func _make_bubble(pos: Vector3, pixel: float) -> Label3D:
 	return l
 
 func _part(parent: Node3D, mesh: Mesh, pos: Vector3, size: Vector3, color: Color,
-		shadow: bool = false, roughness: float = 0.88) -> MeshInstance3D:
+		shadow: bool = false, roughness: float = 0.88, vis_end: float = 130.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.position = pos
 	mi.scale = size
 	mi.material_override = _mat(color, roughness)
+	# v0.3.1 性能：细节件（头发/书本等）70m 外剔除，本体件 130m（原无剔除，
+	# 室内时全校 NPC 附件仍逐个 draw call）
+	mi.visibility_range_end = vis_end
+	mi.visibility_range_end_margin = 10.0
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow \
 		else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
@@ -656,10 +660,10 @@ func _build_hair(skeleton: Skeleton3D, variant: int) -> void:
 	skeleton.add_child(attach)
 	var sph := _shared_sphere()
 	# Head 骨原点约在下巴上方，头顶约 +0.21；发盖罩住头顶/后脑，露出脸
-	_part(attach, sph, Vector3(0, 0.13, -0.002), Vector3(0.21, 0.19, 0.24), hair, false, 0.52)
+	_part(attach, sph, Vector3(0, 0.13, -0.002), Vector3(0.21, 0.19, 0.24), hair, false, 0.52, 70.0)
 	if _sex == 1:
 		if _role == ROLE_TEACHER:
-			_part(attach, sph, Vector3(0, 0.17, -0.10), Vector3(0.11, 0.11, 0.11), hair, false, 0.52) # 发髻
+			_part(attach, sph, Vector3(0, 0.17, -0.10), Vector3(0.11, 0.11, 0.11), hair, false, 0.52, 70.0) # 发髻
 		else:
 			_part(attach, _shared_box(), Vector3(0, -0.10, -0.105),
 				Vector3(0.175, 0.40, 0.055), hair, false, 0.52) # 长发后片
@@ -673,10 +677,10 @@ func _build_accessories(variant: int, skeleton: Skeleton3D, model_scale: float) 
 			Color.html("#2e4f43")]
 		var base := _spine_base(skeleton, model_scale, Vector3(0.30, 1.16, 0.05))
 		var book := _part(base, _shared_box(), Vector3(0, -0.16, 0),
-			Vector3(0.05, 0.32, 0.24), book_colors[variant % book_colors.size()], false, 0.60)
+			Vector3(0.05, 0.32, 0.24), book_colors[variant % book_colors.size()], false, 0.60, 70.0)
 		book.rotation.z = 0.12
 		_part(base, _shared_box(), Vector3(0, -0.16, 0),
-			Vector3(0.056, 0.29, 0.21), Color.html("#f2efe6")).rotation.z = 0.12
+			Vector3(0.056, 0.29, 0.21), Color.html("#f2efe6"), false, 0.88, 70.0).rotation.z = 0.12
 	elif variant % 5 < 3:
 		_build_backpack(skeleton, model_scale, variant, Vector3(0, 1.36, -0.13), 0.245)
 
@@ -739,6 +743,12 @@ func _build_backpack(skeleton: Skeleton3D, model_scale: float, variant: int,
 	_pack_sway = Node3D.new()
 	_pack_sway.name = "BackpackSway"
 	_pack_base.add_child(_pack_sway)
+	# 精细版 GLB 书包挂同一绑骨基座+弹簧晃动层，配色同 palette
+	var glb_pack := blender_backpack(colors, strap_depth)
+	if not glb_pack.is_empty():
+		_pack_sway.add_child(glb_pack[0])
+		_pack_prev_valid = false
+		return
 	var mi := MeshInstance3D.new()
 	mi.name = "Backpack"
 	mi.mesh = _backpack_mesh(_backpack_parts(strap_depth, variant % 2 == 0), colors)
@@ -753,6 +763,24 @@ func _build_backpack(skeleton: Skeleton3D, model_scale: float, variant: int,
 	mi.visibility_range_end_margin = 10.0
 	_pack_sway.add_child(mi)
 	_pack_prev_valid = false
+
+## 精细版 backpack GLB（原点包顶背部枢轴/背板贴合面 z≈0/肩带过肩
+## 至 z=0.245，与真实人物程序化书包同口径）：colors 同部件表配色
+## [主色,点缀,深色,对比,水壶,反光]，按材质 main/trim/accent/dark
+## 逐实例复制换色。仅真实人物肩带深度（<=0.4）适用，Q 版厚躯干
+## 肩带会穿模故回退程序化。返回 [实例, {材质后缀: 复制材质}]，
+## 不可用返回空数组。主角/驾驶员复用（换装时改材质色）。
+static func blender_backpack(colors: Array, strap_depth: float) -> Array:
+	if strap_depth > 0.4 or not BlenderProps.usable("backpack"):
+		return []
+	var inst := BlenderProps.instantiate("backpack", true, 60.0)
+	if inst == null:
+		return []
+	var mats := BlenderProps.recolor(inst, {
+		"main": colors[0], "trim": colors[1],
+		"dark": colors[2], "accent": colors[3]})
+	return [inst, mats]
+
 
 ## 书包部件表：[中心, 尺寸, 颜色类(0主色1点缀2深色3对比4水壶5反光), 欧拉角]
 ## 枢轴在包顶背部（肩高），包体向下、肩带向 +Z 过肩到胸前；
@@ -1020,11 +1048,15 @@ func _process(delta: float) -> void:
 		_contact.visible = fade > 0.01
 		if _contact.visible:
 			_contact_mat.albedo_color.a = _contact_base_alpha * fade
+	# v0.3.1：分帧加密（35m 起隔帧，移速与动画推进量由累积 dt 保证不变；
+	# 35m 外人物约 30px 高，30Hz 步态更新不可分辨）
 	var stride := 1
 	if _dist_cam > 90.0:
 		stride = 8
-	elif _dist_cam > 45.0:
+	elif _dist_cam > 60.0:
 		stride = 4
+	elif _dist_cam > 35.0:
+		stride = 2
 	if stride > 1 and (_frame + _idx) % stride != 0:
 		return
 	var dt := _accum
@@ -1033,7 +1065,7 @@ func _process(delta: float) -> void:
 
 func _update(dt: float) -> void:
 	# 远处动画手动推进，与分帧同频
-	var manual := _dist_cam > 45.0
+	var manual := _dist_cam > 35.0
 	if _anim_player != null and manual != _anim_manual:
 		_anim_manual = manual
 		_anim_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL \
@@ -1733,6 +1765,19 @@ func _build_umbrella() -> void:
 	var color: Color = colors[absi(_idx * 3 + 1) % colors.size()]
 	# 伞柄偏右手侧；情侣大伞向伴侣侧（+X 横向）偏移居中
 	_umbrella.position = Vector3(0.30 if big else 0.27, 0.0, 0.04)
+	# 精细版 umbrella GLB（原点 NPC 地面/伞面半径 0.62/中心高 2.07
+	# 同程序化，红白相间扇面）：canopy 材质逐人换 8 色之一（alt 白
+	# 保留），情侣大伞横向放大到半径 0.88；倾斜/摆动/显隐逻辑不变。
+	if BlenderProps.usable("umbrella"):
+		var inst := BlenderProps.instantiate("umbrella", true, 100.0)
+		if inst != null:
+			BlenderProps.recolor(inst, {"canopy": color})
+			if big:
+				inst.scale = Vector3(1.42, 1.0, 1.42)
+			_umbrella.add_child(inst)
+			_umbrella.rotation.x = 0.06
+			add_child(_umbrella)
+			return
 	var canopy_mesh := CylinderMesh.new()
 	canopy_mesh.top_radius = 0.03
 	canopy_mesh.bottom_radius = radius
@@ -1743,6 +1788,8 @@ func _build_umbrella() -> void:
 	_umbrella_canopy.material_override = _mat(color, 0.55, 0.0, 0.55) # 伞面湿润微光泽
 	_umbrella_canopy.position.y = 2.07
 	_umbrella_canopy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_umbrella_canopy.visibility_range_end = 100.0
+	_umbrella_canopy.visibility_range_end_margin = 12.0
 	_umbrella.add_child(_umbrella_canopy)
 	var pole_mesh := CylinderMesh.new()
 	pole_mesh.top_radius = 0.014
@@ -1753,6 +1800,8 @@ func _build_umbrella() -> void:
 	pole.mesh = pole_mesh
 	pole.material_override = _mat(Color.html("#3a3f47"), 0.42, 0.75, 0.65) # 金属伞杆
 	pole.position.y = 1.52
+	pole.visibility_range_end = 70.0
+	pole.visibility_range_end_margin = 10.0
 	_umbrella.add_child(pole)
 	_part(_umbrella, _shared_box(), Vector3(0, 0.94, 0.035), Vector3(0.03, 0.03, 0.10),
 		Color.html("#26282c"), false, 0.90) # 弯柄橡胶握把
@@ -1994,6 +2043,8 @@ class AnimalManager:
 		mi.position = pos
 		mi.scale = size
 		mi.material_override = NPC._mat(color, roughness, 0.0, 0.30)
+		mi.visibility_range_end = 80.0 # v0.3.1：动物小件远距剔除（原无剔除）
+		mi.visibility_range_end_margin = 10.0
 		parent.add_child(mi)
 		return mi
 
@@ -2005,39 +2056,61 @@ class AnimalManager:
 		var body_y := 0.30 if is_cat else 0.46
 		var body := Node3D.new()
 		node.add_child(body)
-		_animal_part(body, Vector3(0, body_y, 0),
-			Vector3(0.20, 0.22, 0.46) if is_cat else Vector3(0.30, 0.34, 0.68), color, true)
-		var head_z := 0.30 if is_cat else 0.44
-		_animal_part(body, Vector3(0, body_y + 0.10, head_z),
-			Vector3(0.19, 0.18, 0.19) if is_cat else Vector3(0.26, 0.25, 0.28), color, true)
-		_animal_part(body, Vector3(0, body_y + 0.04, head_z + 0.13),
-			Vector3(0.10, 0.08, 0.12) if is_cat else Vector3(0.15, 0.12, 0.20),
-			color.lightened(0.25), true) # 口鼻
-		if is_cat: # 尖耳
-			for side in [-1.0, 1.0]:
-				var ear := _animal_part(body, Vector3(side * 0.065, body_y + 0.22, head_z - 0.02),
-					Vector3(0.055, 0.11, 0.03), color)
-				ear.rotation.z = -side * 0.25
-		else: # 垂耳
-			for side in [-1.0, 1.0]:
-				_animal_part(body, Vector3(side * 0.15, body_y + 0.12, head_z - 0.03),
-					Vector3(0.05, 0.20, 0.11), color.darkened(0.25), true)
+		# 精细版 cat/dog GLB（朝 +z/原点地面中心/体高体长同程序化）：
+		# 挂同一 body 姿态层，活动组四腿/tail/head 接原步态/摆尾动画
+		# （腿序 [rr,fr,rl,fl] 对齐程序化对角相位），毛色逐只换色；
+		# 路线/躲雨/晒太阳/嗅闻/气泡/接触暗角全保留。缺失回退程序化。
 		var legs: Array = []
-		var leg_y := body_y - 0.16
-		for lx in [-0.07, 0.07] if is_cat else [-0.10, 0.10]:
-			for lz in [-0.16, 0.16] if is_cat else [-0.24, 0.24]:
-				var leg := Node3D.new()
-				leg.position = Vector3(lx, leg_y + 0.10, lz)
-				body.add_child(leg)
-				_animal_part(leg, Vector3(0, -0.10, 0),
-					Vector3(0.045, 0.24, 0.045) if is_cat else Vector3(0.06, 0.36, 0.06), color)
-				legs.append(leg)
-		var tail := Node3D.new()
-		tail.position = Vector3(0, body_y + 0.06, -0.24 if is_cat else -0.36)
-		body.add_child(tail)
-		_animal_part(tail, Vector3(0, 0.10, -0.08),
-			Vector3(0.04, 0.30, 0.04) if is_cat else Vector3(0.05, 0.34, 0.05), color)
-		tail.rotation.x = -0.7 if is_cat else -0.9
+		var tail: Node3D = null
+		var head: Node3D = null
+		if BlenderProps.usable(kind):
+			var inst := BlenderProps.instantiate(kind, true, 80.0)
+			if inst != null:
+				body.add_child(inst)
+				BlenderProps.recolor(inst, {"fur": color,
+					"fur_dark": color.darkened(0.28),
+					"cream": color.lightened(0.32)})
+				for gname in ["leg_rr", "leg_fr", "leg_rl", "leg_fl"]:
+					var leg := BlenderProps.wrap_group(inst, gname)
+					legs.append(leg if leg != null else Node3D.new())
+				tail = BlenderProps.wrap_group(inst, "tail")
+				if tail == null:
+					tail = Node3D.new()
+				head = BlenderProps.wrap_group(inst, "head")
+		if legs.is_empty():
+			_animal_part(body, Vector3(0, body_y, 0),
+				Vector3(0.20, 0.22, 0.46) if is_cat else Vector3(0.30, 0.34, 0.68), color, true)
+			var head_z := 0.30 if is_cat else 0.44
+			_animal_part(body, Vector3(0, body_y + 0.10, head_z),
+				Vector3(0.19, 0.18, 0.19) if is_cat else Vector3(0.26, 0.25, 0.28), color, true)
+			_animal_part(body, Vector3(0, body_y + 0.04, head_z + 0.13),
+				Vector3(0.10, 0.08, 0.12) if is_cat else Vector3(0.15, 0.12, 0.20),
+				color.lightened(0.25), true) # 口鼻
+			if is_cat: # 尖耳
+				for side in [-1.0, 1.0]:
+					var ear := _animal_part(body, Vector3(side * 0.065, body_y + 0.22, head_z - 0.02),
+						Vector3(0.055, 0.11, 0.03), color)
+					ear.rotation.z = -side * 0.25
+			else: # 垂耳
+				for side in [-1.0, 1.0]:
+					_animal_part(body, Vector3(side * 0.15, body_y + 0.12, head_z - 0.03),
+						Vector3(0.05, 0.20, 0.11), color.darkened(0.25), true)
+			legs = []
+			var leg_y := body_y - 0.16
+			for lx in [-0.07, 0.07] if is_cat else [-0.10, 0.10]:
+				for lz in [-0.16, 0.16] if is_cat else [-0.24, 0.24]:
+					var leg := Node3D.new()
+					leg.position = Vector3(lx, leg_y + 0.10, lz)
+					body.add_child(leg)
+					_animal_part(leg, Vector3(0, -0.10, 0),
+						Vector3(0.045, 0.24, 0.045) if is_cat else Vector3(0.06, 0.36, 0.06), color)
+					legs.append(leg)
+			tail = Node3D.new()
+			tail.position = Vector3(0, body_y + 0.06, -0.24 if is_cat else -0.36)
+			body.add_child(tail)
+			_animal_part(tail, Vector3(0, 0.10, -0.08),
+				Vector3(0.04, 0.30, 0.04) if is_cat else Vector3(0.05, 0.34, 0.05), color)
+			tail.rotation.x = -0.7 if is_cat else -0.9
 		# G5 猫狗接触暗角（与人物/载具同法），强度随天气/夜晚刷新
 		var contact := EBike._make_contact(
 				Vector2(0.45, 0.78) if is_cat else Vector2(0.68, 1.08), 0.26)
@@ -2047,7 +2120,7 @@ class AnimalManager:
 		node.add_child(bubble)
 		node.position = route[0]
 		_animals.append({"kind": kind, "node": node, "body": body, "legs": legs,
-			"tail": tail, "route": route, "target": 1, "speed": speed,
+			"tail": tail, "head": head, "route": route, "target": 1, "speed": speed,
 			"phase": randf() * 6.28, "rest": 0.0, "bubble": bubble,
 			"bubble_left": 0.0, "cool": 0.0, "contact_mat": contact[1],
 			"leg_len": 0.24 if is_cat else 0.36,
@@ -2062,24 +2135,41 @@ class AnimalManager:
 		var colors: Array[Color] = [Color.html("#5a4632"), Color.html("#3d4a5c"),
 			Color.html("#7a6a52")]
 		var color: Color = colors[slot % colors.size()]
-		_animal_part(node, Vector3.ZERO, Vector3(0.13, 0.12, 0.24), color, true)
-		_animal_part(node, Vector3(0, 0.045, 0.14), Vector3(0.10, 0.10, 0.10), color, true)
-		_animal_part(node, Vector3(0, 0.03, 0.22), Vector3(0.035, 0.03, 0.08),
-			Color.html("#e0a824"), false, 0.50) # 喙角质微光泽
-		_animal_part(node, Vector3(0, 0.01, -0.17), Vector3(0.09, 0.02, 0.14),
-			color.darkened(0.2)) # 尾羽
+		# 精细版 bird GLB（朝 +z/原点身体中心/双翼枢轴 ±0.05 同程序化）：
+		# wing_r/wing_l 按程序化 wings[0]=-x 侧顺序接收翅/扇翅动画，
+		# 羽色逐只换色；栖息/飞行/啄食逻辑全保留。缺失回退程序化。
 		var wings: Array = []
-		for side in [-1.0, 1.0]:
-			var wing := Node3D.new()
-			wing.position = Vector3(side * 0.05, 0.04, 0)
-			node.add_child(wing)
-			_animal_part(wing, Vector3(side * 0.16, 0, -0.01), Vector3(0.32, 0.015, 0.15),
-				color.lightened(0.12))
-			wing.rotation.z = side * 0.55 # 栖息收翅
-			wings.append(wing)
+		var head: Node3D = null
+		if BlenderProps.usable("bird"):
+			var inst := BlenderProps.instantiate("bird", true, 80.0)
+			if inst != null:
+				node.add_child(inst)
+				BlenderProps.recolor(inst, {"feather": color,
+					"feather_dark": color.darkened(0.25),
+					"breast": color.lightened(0.35)})
+				for gname in ["wing_r", "wing_l"]:
+					var wing := BlenderProps.wrap_group(inst, gname)
+					wings.append(wing if wing != null else Node3D.new())
+				head = BlenderProps.wrap_group(inst, "head")
+		if wings.is_empty():
+			_animal_part(node, Vector3.ZERO, Vector3(0.13, 0.12, 0.24), color, true)
+			_animal_part(node, Vector3(0, 0.045, 0.14), Vector3(0.10, 0.10, 0.10), color, true)
+			_animal_part(node, Vector3(0, 0.03, 0.22), Vector3(0.035, 0.03, 0.08),
+				Color.html("#e0a824"), false, 0.50) # 喙角质微光泽
+			_animal_part(node, Vector3(0, 0.01, -0.17), Vector3(0.09, 0.02, 0.14),
+				color.darkened(0.2)) # 尾羽
+			wings = []
+			for side in [-1.0, 1.0]:
+				var wing := Node3D.new()
+				wing.position = Vector3(side * 0.05, 0.04, 0)
+				node.add_child(wing)
+				_animal_part(wing, Vector3(side * 0.16, 0, -0.01), Vector3(0.32, 0.015, 0.15),
+					color.lightened(0.12))
+				wing.rotation.z = side * 0.55 # 栖息收翅
+				wings.append(wing)
 		var start: Vector3 = perches[slot % perches.size()]
 		node.position = start
-		_animals.append({"kind": "bird", "node": node, "wings": wings,
+		_animals.append({"kind": "bird", "node": node, "wings": wings, "head": head,
 			"perches": perches, "at": slot % perches.size(), "to": -1,
 			"t": 0.0, "wait": 2.0 + float(slot) * 1.7, "from": start,
 			"phase": randf() * 6.28, "state": "perch", "dest": start,
@@ -2180,6 +2270,9 @@ class AnimalManager:
 				NPC._contact_base_alpha * 0.85
 		body.position.y = absf(sin(phase)) * (0.03 if moving else 0.004)
 		(a["tail"] as Node3D).rotation.z = sin(phase * 1.6) * (0.5 if not is_cat else 0.25)
+		if a.get("head") != null: # GLB 头组：嗅闻/停下时低头，行走微点头
+			(a["head"] as Node3D).rotation.x = want_pitch * 0.7 \
+				+ (sin(phase * 0.5) * 0.06 if moving else 0.0)
 
 	## 鸟：树梢栖息 <-> 飞落广场地面啄食/跳步；雨天飞到建筑檐下栖点
 	## 久等、飞行加快，雪天少飞。飞行弧线+扇翅，落地收翅啄食点头。
@@ -2193,9 +2286,11 @@ class AnimalManager:
 			for i in wings.size():
 				(wings[i] as Node3D).rotation.z = (-1.0 if i == 0 else 1.0) * 0.55
 			if state == "ground":
-				# 地面啄食：低头点头 + 小跳步换位
+				# 地面啄食：低头点头 + 小跳步换位（GLB 头组叠加点头）
 				a["peck"] = float(a["peck"]) + delta * 7.0
 				node.rotation.x = maxf(0.0, sin(float(a["peck"]))) * 0.55
+				if a.get("head") != null:
+					(a["head"] as Node3D).rotation.x = node.rotation.x * 0.6
 				if randf() < delta * 0.35:
 					var hop := Vector3(randf_range(-1.2, 1.2), 0, randf_range(-1.2, 1.2))
 					node.position += hop
@@ -2204,6 +2299,10 @@ class AnimalManager:
 					node.rotation.y = atan2(hop.x, hop.z)
 			else:
 				node.rotation.x = 0.0
+				if a.get("head") != null: # 栖息转头张望
+					(a["head"] as Node3D).rotation.y = \
+						sin(float(a["phase"]) * 0.11) * 0.7
+					(a["head"] as Node3D).rotation.x = 0.0
 				node.rotation.y += sin(float(a["phase"]) * 0.14) * delta * 0.6
 			a["wait"] = float(a["wait"]) - delta
 			if float(a["wait"]) > 0.0:

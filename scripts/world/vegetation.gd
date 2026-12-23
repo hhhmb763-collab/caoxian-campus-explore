@@ -7,7 +7,8 @@ extends RefCounted
 ## 逐叶簇配色 + 逐面明暗抖动，个体差异靠实例 tint/缩放/转角）。
 ##
 ## 性能分级（G4/G7 接口）：
-## - 空间分 4 区（以原点为界的四象限）建批，MultiMeshInstance3D 原点置于
+## - 空间分 8 区（x 四分 × z 二分，v0.3.1 由四象限细化：单区 AABB 减半，
+##   室内/背向时视锥剔除更有效）建批，MultiMeshInstance3D 原点置于
 ##   区中心，visibility_range 按区计距才有意义（单批全校原点在校园中心
 ##   会整批同进同出）；custom_aabb 按区内实例包围盒设置供视锥裁剪。
 ## - 树木近/远两级网格：近景细节网格 visibility_end=150m，远景简化网格
@@ -57,7 +58,7 @@ const CURB := Color(0.788, 0.761, 0.682)
 # LOD/裁剪距离（米，区中心计距，margin 为迟滞防边界闪烁）
 const TREE_NEAR_END := 150.0
 const TREE_FAR_BEGIN := 135.0
-const SHRUB_END := 230.0
+const SHRUB_END := 160.0 # v0.3.1：230m 时室内仍画对角象限灌木；160m+区中心计距足够远景
 const PATCH_END := 150.0
 const FLOWER_END := 110.0
 const TUFT_END := 65.0
@@ -129,9 +130,19 @@ static func queue_shrub(pos: Vector3, width: float, tint: Color = Color.WHITE) -
 		"c": tint * _tint(rng), "v": int(_hash01(pos.x, pos.z, 7) * 2.0) % 2})
 
 ## 花簇：绿叶基座 + 一圈小花点，替代原单颗彩色花球（糖果感）。
+## 精细版 flower_cluster GLB 可用时整簇一件登记（冠幅 0.95 同 width
+## 口径，花瓣色 build 时按 color 分批换材质），不再登记叶基座/花点；
+## 缺失走原程序化登记，逐簇回退不混排。
 static func queue_flower_cluster(pos: Vector3, color: Color, width: float = 0.95) -> void:
 	_queue_seq += 1
 	var rng := _rng_for(pos, 53 + _queue_seq)
+	if BlenderProps.usable("flower_cluster"):
+		var fsc: float = width / 0.95 * rng.randf_range(0.9, 1.1)
+		_q_flowers.append({"t": Transform3D(
+			Basis(Vector3.UP, rng.randf_range(0.0, TAU))
+				.scaled(Vector3(fsc, fsc, fsc)), pos),
+			"c": color, "glb": true})
+		return
 	# 叶基座压低压扁，花点浮在其上
 	var sc: float = width / 2.6
 	_q_shrubs.append({"t": Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU))
@@ -309,7 +320,11 @@ static func _pick(palette: Array[Color], rng: RandomNumberGenerator) -> Color:
 	return palette[rng.randi_range(0, palette.size() - 1)]
 
 static func _tris(mesh: Mesh) -> int:
-	return (mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() / 3
+	var total := 0
+	for si in mesh.get_surface_count():
+		total += (mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+			as PackedVector3Array).size() / 3
+	return total
 
 # ---------------------------------------------------------------- 三树种
 ## 圆冠阔叶：根部外张 + 粗干分叉主枝/次枝 + 9 簇错落叶团，冠幅约 5m、高约 6.6m。
@@ -489,11 +504,18 @@ static func box_mesh() -> ArrayMesh:
 
 # ---------------------------------------------------------------- 建批
 static func _zone_of(pos: Vector3) -> int:
-	return (1 if pos.x >= 0.0 else 0) + (2 if pos.z >= 0.0 else 0)
+	var gx: int = 0
+	if pos.x >= 106.0:
+		gx = 3
+	elif pos.x >= 0.0:
+		gx = 2
+	elif pos.x >= -106.0:
+		gx = 1
+	return gx + (4 if pos.z >= 0.0 else 0)
 
 static func _zone_center(zone: int) -> Vector3:
-	return Vector3(106.0 if zone & 1 else -106.0, 0,
-		81.0 if zone & 2 else -81.0)
+	var xs: Array[float] = [-160.0, -53.0, 53.0, 160.0]
+	return Vector3(xs[zone & 3], 0, 81.0 if zone & 4 else -81.0)
 
 ## 一批实例一个 MultiMeshInstance3D；items 须已按 rank 排序（树木密度前缀）。
 ## origin 为节点原点（区中心），实例变换自动相对化；radius 为单实例包围半径。
@@ -582,6 +604,17 @@ static func build(parent: Node3D, spots: Array[Vector3],
 		[conifer_mesh(23), conifer_mesh(103)],
 		[weeping_mesh(37), weeping_mesh(107)],
 	]
+	# 精细版三树种近景换 GLB 合并网格（tree_round/pine/willow 高度
+	# 与程序化同口径、原点树干基座，实例缩放/转角/tint 不变；两变体
+	# 共用一件 GLB 靠转角缩放区分）。远景仍程序化简化网格接棒
+	# （135m+ 不画 6000 面级 GLB），密度/分区/阴影分级全不变；
+	# 单树种 GLB 缺失只回退该树种。
+	var tree_slugs := ["tree_round", "tree_pine", "tree_willow"]
+	for species_i in 3:
+		if BlenderProps.usable(tree_slugs[species_i]):
+			var gm := BlenderProps.merged_mesh(tree_slugs[species_i])
+			if gm != null:
+				near_meshes[species_i] = [gm, gm]
 	var far_meshes: Array = [broadleaf_mesh(11, false), conifer_mesh(23, false),
 		weeping_mesh(37, false)]
 	var species_names := ["Broadleaf", "Conifer", "Weeping"]
@@ -645,9 +678,14 @@ static func build(parent: Node3D, spots: Array[Vector3],
 			TREE_FAR_BEGIN, 0.0, 15.0)
 		batch_nodes += 2
 		_tree_batches.append({"near": near, "far": far, "ranks": ranks})
-	# 灌木（2 变体 × 4 区）
+	# 灌木（2 变体 × 8 区）；精细版 shrub GLB 合并网格替两变体
+	# （冠幅 2.6/高 1.05 同程序化口径，队列变换不变），缺失回退。
 	var shrub_meshes: Array = [shrub_mesh(41), shrub_mesh(131)]
-	for zone in 4:
+	if BlenderProps.usable("shrub"):
+		var sm := BlenderProps.merged_mesh("shrub")
+		if sm != null:
+			shrub_meshes = [sm, sm]
+	for zone in 8:
 		for variant in 2:
 			var items2: Array = []
 			for it in _q_shrubs:
@@ -678,7 +716,27 @@ static func build(parent: Node3D, spots: Array[Vector3],
 		cell_i += 1
 	cell_i = 0
 	for cell in _by_grid(_q_flowers):
-		if _batch(root, "Flowers_c%d" % cell_i, flower_m, cell["items"],
+		var cell_items: Array = cell["items"]
+		if not cell_items.is_empty() and bool(cell_items[0].get("glb", false)):
+			# 精细版整簇 GLB：按花瓣色分组建批（petal 材质换色变体，
+			# 实例色置白防双重染色），格/裁剪口径同程序化花点。
+			var by_color: Dictionary = {}
+			for it in cell_items:
+				var ck: String = (it["c"] as Color).to_html()
+				if not by_color.has(ck):
+					by_color[ck] = {"color": it["c"], "items": []}
+				var dup: Dictionary = (it as Dictionary).duplicate()
+				dup["c"] = Color.WHITE
+				(by_color[ck]["items"] as Array).append(dup)
+			for ck in by_color.keys():
+				var fm := BlenderProps.merged_mesh("flower_cluster",
+					"petal", by_color[ck]["color"])
+				if fm != null and _batch(root,
+						"FlowersGLB_c%d_%s" % [cell_i, str(ck).substr(0, 6)],
+						fm, by_color[ck]["items"], cell["center"], 0.7,
+						false, 0.0, FLOWER_END, 15.0) != null:
+					batch_nodes += 1
+		elif _batch(root, "Flowers_c%d" % cell_i, flower_m, cell_items,
 				cell["center"], 0.4, false, 0.0, FLOWER_END, 15.0) != null:
 			batch_nodes += 1
 		cell_i += 1

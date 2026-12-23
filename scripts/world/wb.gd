@@ -86,6 +86,12 @@ static var _shape_cache: Dictionary = {}
 static var _font: SystemFont
 ## 置 true 时 box 批次改入 "inbox"（不投影），供室内生成用，避免 44k 室内实例进阴影图
 static var no_shadow: bool = false
+## Blender 精细版替换开关（v0.3.1）：置 true 时 _add 只保留碰撞、不生成
+## 视觉实例，label/sign_label 跳过，供 Campus/Landmarks 在对应 GLB 存在时
+## 抑制程序化建筑外观（碰撞/室内/植被队列不受影响）。no_shadow=true 的
+## 室内生成不受抑制（室内视觉须保留）。调用方负责作用域后复位 false，
+## begin() 亦复位兜底。地面步道等须保留的视觉由调用方临时关此开关。
+static var suppress_visual: bool = false
 static var _label_count: int = 0 ## Label3D 数（每个约 1 draw call），finalize 时打印统计
 static var _materials: Dictionary = {} ## kind -> StandardMaterial3D（finalize 后注册，供 set_wetness 动态调整）
 static var _wetness: float = 0.0 ## 当前湿润度 0~1；finalize 前设置也会在建材质时生效
@@ -103,6 +109,8 @@ static func begin(parent: Node3D) -> void:
 	_materials.clear() # 旧批次材质随旧节点释放；_wetness 保留，finalize 建新材质时重新应用
 	_shape_cache.clear()
 	_label_count = 0
+	no_shadow = false
+	suppress_visual = false
 	_body = StaticBody3D.new()
 	_body.name = "WorldCollision"
 	parent.add_child(_body)
@@ -110,11 +118,14 @@ static func begin(parent: Node3D) -> void:
 static func _add(kind: String, pos: Vector3, size: Vector3, color: Color, rot: Vector3, collide: bool) -> void:
 	if no_shadow and kind == "box":
 		kind = "inbox"
-	if not _batches.has(kind):
-		_batches[kind] = {"t": [], "c": []}
-	var basis := Basis.from_euler(rot).scaled(size)
-	_batches[kind]["t"].append(Transform3D(basis, pos))
-	_batches[kind]["c"].append(color)
+	# Blender 替换：抑制程序化外观视觉，碰撞照常生成（见 suppress_visual）；
+	# 室内（no_shadow）不抑制。被抑制且无碰撞的实例直接丢弃，不占批次。
+	if not (suppress_visual and not no_shadow):
+		if not _batches.has(kind):
+			_batches[kind] = {"t": [], "c": []}
+		var basis := Basis.from_euler(rot).scaled(size)
+		_batches[kind]["t"].append(Transform3D(basis, pos))
+		_batches[kind]["c"].append(color)
 	if collide:
 		var key := "%s|%s|%s" % [snappedf(size.x, 0.01), snappedf(size.y, 0.01), snappedf(size.z, 0.01)]
 		var shape: BoxShape3D
@@ -165,6 +176,8 @@ static func collide_box(pos: Vector3, size: Vector3, rot: Vector3 = Vector3.ZERO
 
 ## 朝向相机的楼名牌
 static func label(text: String, pos: Vector3, height_m: float, color: Color = Color.WHITE) -> void:
+	if suppress_visual and not no_shadow:
+		return # Blender 版自带招牌/楼名，程序化名牌抑制（见 suppress_visual）
 	var l := Label3D.new()
 	l.text = text
 	l.font = system_font()
@@ -181,6 +194,8 @@ static func label(text: String, pos: Vector3, height_m: float, color: Color = Co
 
 ## 固定朝向的招牌字（yaw=0 朝南/+Z，yaw=PI 朝北，yaw=PI/2 朝东，yaw=-PI/2 朝西）
 static func sign_label(text: String, pos: Vector3, height_m: float, color: Color, yaw: float) -> void:
+	if suppress_visual and not no_shadow:
+		return # 同 label：Blender 版自带招牌字，程序化招牌抑制
 	var l := Label3D.new()
 	l.text = text
 	l.font = system_font()

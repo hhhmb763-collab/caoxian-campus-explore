@@ -22,13 +22,33 @@ static var C_GREEN := Color.html("#3d8446")
 static var C_SOIL := Color.html("#5d4630")
 
 
-static func build() -> void:
+static var _use_blender: bool = false
+
+
+## use_blender=true（v0.3.1 精细版）：各部件按对应 GLB 是否可用逐项
+## 经 WB.suppress_visual 抑制程序化外观视觉、保留碰撞与植被队列
+## （主楼→main、校门→gate、看台→stand、教学/实训/北排招牌逐栋对 slug）；
+## GLB 缺失的部件整段回退程序化（含招牌字），不出现空地标。
+## 中央广场拼花/绿化恒程序化；广场旗杆精细版换 flagpole GLB
+## （BlenderProps 静态队列，Campus.build 末尾建批），缺失回退程序化。
+static func build(use_blender: bool = false) -> void:
+	_use_blender = use_blender
+	_suppress_for("main")
 	_main_building()
+	_suppress_for("gate")
 	_gate()
+	_suppress_for("stand")
 	_stand()
+	WB.suppress_visual = false
 	_plaza()
 	_teaching_buildings()
 	_training_and_north()
+	WB.suppress_visual = false
+	_use_blender = false
+
+
+static func _suppress_for(slug: String) -> void:
+	WB.suppress_visual = _use_blender and BlenderBuildings.available(slug)
 
 
 # ---------------------------------------------------------------- 主楼
@@ -262,6 +282,13 @@ static func _plaza() -> void:
 	var cx := -46.0
 	# --- 旗杆：三级石基座（碰撞）+ 18m 银杆 + 红旗面 ---
 	var fz := 28.0
+	# 精细版 flagpole GLB（三级石基+17m 杆+金球 18.85+红旗朝 +x，
+	# 与程序化逐项对齐）；抑制程序化视觉、基座碰撞保留。
+	var fp := _use_blender and BlenderProps.available("flagpole")
+	if fp:
+		BlenderProps.queue_static("flagpole",
+			Transform3D(Basis.IDENTITY, Vector3(cx, 0, fz)))
+		WB.suppress_visual = true
 	WB.box(Vector3(cx, 0.28, fz), Vector3(4.6, 0.56, 4.6), C_STONE, true)
 	WB.box(Vector3(cx, 0.8, fz), Vector3(3.3, 0.5, 3.3), C_STONE_LIGHT, true)
 	WB.cyl(Vector3(cx, 1.35, fz), Vector3(1.0, 0.65, 1.0), C_STONE)
@@ -272,6 +299,8 @@ static func _plaza() -> void:
 	for i in range(3):
 		WB.box(Vector3(cx + 0.72 + i * 1.22, 17.55, fz), Vector3(1.28, 1.95, 0.07), C_RED, false, flag_yaw[i])
 	WB.sphere(Vector3(cx + 0.72, 17.95, fz + 0.08), Vector3(0.5, 0.5, 0.08), C_GOLD) # 五星简化
+	if fp:
+		WB.suppress_visual = false
 
 	# --- 菱形拼花加密：中央轴线斜线网格（在原有拼花之上加密一倍）---
 	for i in range(13):
@@ -322,6 +351,7 @@ static func _teaching_buildings() -> void:
 	var czs: Array[float] = [106.0, 54.0, 6.0]
 	var ds: Array[float] = [20.0, 22.0, 22.0]
 	for k in range(3):
+		_suppress_for("teaching%d" % (k + 1))
 		var cz := czs[k]
 		var east_x := 71.0
 		# 东山墙竖字（朝东）
@@ -350,6 +380,7 @@ static func _training_and_north() -> void:
 	var czs: Array[float] = [102.0, 54.0, 6.0]
 	var ds: Array[float] = [20.0, 22.0, 22.0]
 	for k in range(3):
+		_suppress_for("training%d" % (k + 1))
 		var cz := czs[k]
 		var west_x := -169.0
 		WB.sphere(Vector3(west_x - 0.3, 15.6, cz - 6.0), Vector3(0.22, 1.9, 1.9), C_GOLD)
@@ -361,11 +392,14 @@ static func _training_and_north() -> void:
 	# 北排宿舍 + 食堂：南立面顶部蓝底白字招牌（与入口招牌带呼应）
 	# v0.1.2 北排拉开间距后坐标与 data/campus.json 同步
 	var north: Array = [
-		["党校宿舍", -162.5, -124.0, 20.4], ["食堂", -76.5, -118.0, 12.0],
-		["女生宿舍", 6.5, -125.0, 20.4], ["男生宿舍", 83.5, -125.0, 20.4],
-		["职高宿舍", 161.5, -125.0, 20.4],
+		["党校宿舍", -162.5, -124.0, 20.4, "dorm_dangxiao"],
+		["食堂", -76.5, -118.0, 12.0, "canteen"],
+		["女生宿舍", 6.5, -125.0, 20.4, "dorm_girls"],
+		["男生宿舍", 83.5, -125.0, 20.4, "dorm_boys"],
+		["职高宿舍", 161.5, -125.0, 20.4, "dorm_zhigao"],
 	]
 	for row in north:
+		_suppress_for(str(row[4]))
 		var nm: String = row[0]
 		var bx: float = row[1]
 		var fz: float = row[2]
@@ -375,7 +409,8 @@ static func _training_and_north() -> void:
 			WB.box(Vector3(bx, sy, fz + 0.32), Vector3(13.15, 0.09, 0.34), Color.html("#8b939a"), false, 0, "metal")
 		WB.sign_label(nm, Vector3(bx, top_y - 0.9, fz + 0.52), 1.3, Color.WHITE, 0.0)
 	# 艺体楼 / 党校：南立面顶部招牌（大平顶女儿墙下）
-	for row2 in [["艺体楼", 33.0], ["党校", -133.0]]:
+	for row2 in [["艺体楼", 33.0, "hall_yiti"], ["党校", -133.0, "hall_dangxiao"]]:
+		_suppress_for(str(row2[2]))
 		WB.box(Vector3(row2[1], 12.6, -31.7), Vector3(13.0, 1.9, 0.3), C_ROOF, true, 0, "roof")
 		for sy2 in [11.61, 13.59]:
 			WB.box(Vector3(row2[1], sy2, -31.68), Vector3(13.15, 0.09, 0.34), Color.html("#8b939a"), false, 0, "metal")

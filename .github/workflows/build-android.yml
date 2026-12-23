@@ -6,10 +6,9 @@ name: Build Android APK
 # 配置哈希；首次构建下载工具较慢，后续命中缓存跳过下载与大部分编译。
 # 双变体（docs/high-quality-characters-plan.md §1）：同一代码同一 preset
 # 同包名同签名，构建时切换 project.godot 的 rendering_method 两行——
-# 标准版 gl_compatibility（Compatibility GLES3 保底）出
-# CaoxianCampus-v<版本>-arm64.apk，高画质版 mobile（Mobile Vulkan）出
-# CaoxianCampus-v<版本>-arm64-hq.apk；Release 并列双 APK + SHA256SUMS，
-# 游戏内更新按当前渲染方法选包（scripts/systems/update_checker.gd）。
+# 单安装包（v0.3.1 用户定版覆盖双包）：默认标准版 gl_compatibility
+# 出 CaoxianCampus-v<版本>-arm64.apk + SHA256SUMS；精细版在设置内
+# 手动切换重启生效（Blender 建筑+Vulkan 尝试），不再出 -hq 包。
 
 on:
   push:
@@ -200,7 +199,7 @@ jobs:
           sed -i "s|^version/name=.*|version/name=\"${{ steps.ver.outputs.version }}\"|" export_presets.cfg
           sed -i "s|^version/code=.*|version/code=${{ steps.ver.outputs.code }}|" export_presets.cfg
 
-      - name: Export APKs (Gradle, dual variant)
+      - name: Export APK (Gradle, single package)
         shell: bash
         env:
           GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ runner.temp }}/signing/release.keystore
@@ -308,23 +307,15 @@ jobs:
           # Gradle 增量只重打包 manifest/资源变更）
           "$GODOT" --headless --path . \
             --export-release "Android" "build/CaoxianCampus-v${VERSION}-arm64.apk"
-          # 高画质版：Mobile（Vulkan），同一已打补丁模板。
-          # 只清 Gradle 输出 android/build/build 防增量沿用标准版 pck，
-          # 模板源码（含 FileProvider 补丁）保留；同 preset 同签名可互覆盖。
-          set_rendering_method "mobile"
-          rm -rf android/build/build
-          "$GODOT" --headless --path . \
-            --export-release "Android" "build/CaoxianCampus-v${VERSION}-arm64-hq.apk"
           ls -lh build/
 
-      - name: Verify APKs (assertions, both variants)
+      - name: Verify APK (assertions, single package)
         shell: bash
         run: |
           set -euo pipefail
           VERSION="${{ steps.ver.outputs.version }}"
           CODE="${{ steps.ver.outputs.code }}"
           APK_STD="build/CaoxianCampus-v${VERSION}-arm64.apk"
-          APK_HQ="build/CaoxianCampus-v${VERSION}-arm64-hq.apk"
           BT="$HOME/android-sdk/build-tools/${ANDROID_BUILD_TOOLS}"
           NDK="$HOME/android-sdk/ndk/${ANDROID_NDK}"
           OBJDUMP="$(find "$NDK" -name llvm-objdump -path "*linux-x86_64*" | head -1)"
@@ -390,26 +381,12 @@ jobs:
             "$BT/zipalign" -c -P 16 -v 4 "$apk" | tail -3
             ls -lh "$apk"
           }
-          # CR-71 双变体必须确实不同（防增量沿用静默出两个相同标准版）+ 包体上限 150MB
-          SHA_STD="$(sha256sum "$APK_STD" | cut -d' ' -f1)"
-          SHA_HQ="$(sha256sum "$APK_HQ" | cut -d' ' -f1)"
-          [ "$SHA_STD" != "$SHA_HQ" ] || { echo "::error::双变体 APK 完全相同，渲染方法切换未生效"; exit 1; }
-          for apk in "$APK_STD" "$APK_HQ"; do
-            SZ=$(stat -c%s "$apk"); echo "$apk size=$SZ"
-            [ "$SZ" -le 157286400 ] || { echo "::error::$apk 超过 150MB 上限"; exit 1; }
-          done
+          SZ=$(stat -c%s "$APK_STD"); echo "$APK_STD size=$SZ"
+          [ "$SZ" -le 157286400 ] || { echo "::error::$APK_STD 超过 150MB 上限"; exit 1; }
           verify_apk "$APK_STD" "standard"
-          verify_apk "$APK_HQ" "hq"
-          # 同签名断言：两变体证书 SHA-256 指纹必须一致，才能互相覆盖升级
-          CERT_STD="$("$BT/apksigner" verify --print-certs "$APK_STD" | grep -i "SHA-256 digest" | head -1)"
-          CERT_HQ="$("$BT/apksigner" verify --print-certs "$APK_HQ" | grep -i "SHA-256 digest" | head -1)"
-          echo "标准版证书：$CERT_STD"
-          echo "高画质版证书：$CERT_HQ"
-          [ -n "$CERT_STD" ] && [ "$CERT_STD" = "$CERT_HQ" ] \
-            || { echo "::error::双变体签名证书不一致"; exit 1; }
           (cd build && sha256sum *.apk | tee SHA256SUMS)
-          [ "$(wc -l < build/SHA256SUMS)" = 2 ] \
-            || { echo "::error::SHA256SUMS 应含双 APK 两行"; exit 1; }
+          [ "$(wc -l < build/SHA256SUMS)" = 1 ] \
+            || { echo "::error::SHA256SUMS 应含单 APK 一行"; exit 1; }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -439,13 +416,9 @@ jobs:
           {
             echo ""
             echo "---"
-            echo "双版本同包名同签名，可互相覆盖安装、数据保留；均为 arm64-v8a，Android 12+（minSdk 31 / targetSdk 35）。"
+            echo "单安装包，arm64-v8a，Android 12+（minSdk 31 / targetSdk 35），同包名同签名可覆盖升级、数据保留。"
             echo ""
-            echo "选包指引："
-            echo "- 标准版 CaoxianCampus-v${VERSION}-arm64.apk：Compatibility（OpenGL ES 3.0），全部骁龙/天玑保底，不确定就装这个。"
-            echo "- 高画质版 CaoxianCampus-v${VERSION}-arm64-hq.apk：Mobile（Vulkan）高画质，适合骁龙 8 系 / 天玑 9000 系等中高端机型。"
-            echo "- 高画质版若闪退/花屏/阴影异常，装标准版覆盖安装即可回退（同包名同签名，无需卸载、数据保留）。"
-            echo "- 游戏内更新会自动按当前版本选包下载，无需手动区分。"
+            echo "默认标准版（程序化建筑+兼容渲染）；设置里可手动切精细版（Blender 精细建筑+高画质），保存后重启游戏生效。"
             echo ""
             echo "SHA256 见 SHA256SUMS。真机表现待验证。"
           } >> /tmp/release-notes.md

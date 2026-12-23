@@ -14,10 +14,15 @@ extends RefCounted
 ##   直通中央走廊（宽 3m，沿东西向，位于建筑中线）。
 ## - 楼梯间在东端、背门一侧：宽 3.6m 直跑梯自西向东上行，
 ##   西端门洞在下层进梯、东端门洞在上层出梯（顶层无西门、首层无东门）。
-##   楼板洞口开在梯段 13% 处起（v0.1.1 修复：原 35% 处净高仅约 1.96m，
-##   第三人称相机必穿板；13% 处净高 ≥2.6m）；洞口两侧分别是走廊隔墙与楼梯间围墙。
-## - 楼梯踏步为视觉盒（顶面下移半个踢面与斜坡面齐平，防脚陷踏步），
-##   碰撞是一块与梯段同坡的斜坡盒（坡度约 30°，顶面与坡线重合、两端与地面齐平无凸唇）；
+##   楼板洞口西缘与梯段起点对齐（v0.3.1 重做：原洞口开在梯段 13% 处，
+##   上层入口留一块口袋地板盖住梯段头，斜坡碰撞从地板下穿出形成唇边+
+##   脚浮空/穿模；对齐后入口平段楼板东缘即梯段起点，净高 fh-0.25≥3.15m，
+##   洞口下加边梁收口）；洞口两侧分别是走廊隔墙与楼梯间围墙。
+## - 楼梯踏步为实心盒（顶面=下层地面+(i+1)*踢面，末级与上层楼板齐平，
+##   盒体落地无悬空/级间透光缝），碰撞是与梯段同坡的斜坡盒（坡度约 30°，
+##   顶面上抬 0.055m 使脚底贴踏面中心、西端埋入入口地板下无凸唇、
+##   东端小斜楔接平台）；扶手栏板碰撞斜板西端收至梯段内 0.55m 处，
+##   不再伸进西门洞通行线挡路（v0.3.1 真机「楼梯上不去」根因）。
 ##   墙/楼板/楼梯/舞台带碰撞。课桌椅/上下铺/食堂餐桌椅用 Kenney Furniture Kit
 ##   CC0 单个 GLB（见 LICENSES.md），按建筑分批 MultiMesh 批处理（视锥剔除以栋为单位，
 ##   不投影）并带盒碰撞；模型加载失败时自动回退原程序化家具（无碰撞）。
@@ -58,6 +63,10 @@ static func build_interior(kind: String, cx: float, cz: float, w: float, d: floa
 	_cur_building = "%s_%d_%d" % [kind, int(round(cx)), int(round(cz))]
 	_cur_bounds = AABB(Vector3(cx - w * 0.5, 0.0, cz - d * 0.5),
 		Vector3(w, BASE_Y + float(floors) * floor_height, d))
+	# v0.3.1 性能：室内视觉/碰撞按栋×楼层自建批次（不再进 WB 全校全局批次，
+	# 全局批次 AABB 横跨校园永不剔除，室内时全校室内实例全量顶点处理）。
+	# 剔除控制器按相机所在建筑/楼层开关远栋与非当前层（见文件末 CullController）。
+	_begin_building(L)
 	_slabs(L)
 	_stairs(L)
 	match kind:
@@ -67,7 +76,9 @@ static func build_interior(kind: String, cx: float, cz: float, w: float, d: floa
 			_open_floors(L, false)
 		_:
 			_corridor_floors(L)
+	_flush_boxes()
 	_flush_furniture()
+	_end_building()
 
 # ---------------------------------------------------------------- 布局参数
 
@@ -105,9 +116,12 @@ static func _layout(kind: String, cx: float, cz: float, w: float, d: float, floo
 		# 楼梯间两道纵墙的中心线 z：靠走廊侧 = 走廊边线，远侧 = 围墙
 		"stair_wall_z": cz - float(s) * corr_half,
 		"stair_far_z": cz - float(s) * (corr_half + 0.1 + STAIR_W + 0.1),
-		# 楼板洞口 x 范围：梯段 13% 处至平台西缘（净高 fh*0.87-0.25，宿舍约 2.71m）
-		"hole_x0": bay_x0 + entry_len + run * 0.13,
-		"hole_x1": bay_x0 + entry_len + run,
+		# 楼板洞口 x 范围：梯段起点至平台内 0.6m（v0.3.1，见文件头；入口平段
+		# 净高 fh-0.25。东缘越过梯段顶 0.6m：原洞口东缘正压梯段顶，胶囊上行
+		# 时躯干撞上层楼板东段西立面被挡（宿舍/场馆实测卡在梯顶前 0.37m），
+		# 平台西 0.6m 由斜楔碰撞承托、视觉平台盒覆盖，不留缺口）
+		"hole_x0": bay_x0 + entry_len,
+		"hole_x1": bay_x0 + entry_len + run + 0.6,
 	}
 
 static func _floor_y(L: Dictionary, f: int) -> float:
@@ -128,6 +142,7 @@ static func _slabs(L: Dictionary) -> void:
 	var hole_za: float = L["stair_za"]
 	var hole_zb: float = L["stair_zb"]
 	for f in range(1, floors):
+		_cur_floor = f
 		var top: float = _floor_y(L, f)
 		var cy: float = top - 0.125
 		if not has_stair:
@@ -148,56 +163,112 @@ static func _stairs(L: Dictionary) -> void:
 	var riser: float = L["riser"]
 	var tread: float = L["tread"]
 	var run: float = L["run"]
-	var bay_x0: float = L["bay_x0"]
 	var bay_x1: float = L["bay_x1"]
-	var entry_len: float = L["entry_len"]
-	var hole_x1: float = L["hole_x1"]
 	var zc: float = L["stair_zc"]
-	var za: float = L["stair_za"]
-	var zb: float = L["stair_zb"]
-	var x_start: float = bay_x0 + entry_len
-	var slope_len: float = sqrt(run * run + fh * fh)
-	var ang: float = atan2(fh, run)
-	var nx: float = -sin(ang) # 坡面法线（x 分量）
-	var ny: float = cos(ang)
+	var x_start: float = float(L["bay_x0"]) + float(L["entry_len"])
+	var ramp_top: float = x_start + run # 梯段顶 x（洞口东缘再东 0.6m，见 _layout）
 	for f in range(floors - 1):
+		_cur_floor = f
 		var y0: float = _floor_y(L, f)
-		# 踏步（视觉）：顶面下移半个踢面，使踏面中心与斜坡碰撞面齐平，
-		# 脚底不再陷进踏步前部（v0.1.1 穿模修复，原错位约 0.11~0.25m）
+		var y1: float = y0 + fh
+		# 实心踏步：顶面= y0+(i+1)*riser（末级与上层楼板齐平），盒体落到下层地面，
+		# 无悬空、无级间透光缝（v0.3.1 重做，原薄踏步下移半踢面悬空感强）。
 		for i in range(steps):
 			var fi: float = float(i)
 			var sx: float = x_start + (fi + 0.5) * tread
-			var top: float = y0 + (fi + 0.5) * riser
-			_box(sx, top - 0.11, zc, tread + 0.05, 0.22, STAIR_W, C_STAIR) # 踏步加厚，消除级间透光缝
-			# 踏步前缘防滑条（深色细条，视觉上仍读作台阶）
-			_box(sx - tread * 0.5 + 0.03, top + 0.005, zc, 0.06, 0.012, STAIR_W - 0.2, C_FRAME)
-		# 斜坡碰撞：顶面与坡线重合（中心沿法线下移半厚 0.15），
-		# 两端顶角与下层地面/上层楼板齐平，无凸唇卡脚（原上抬 0.05 形成 0.043m 凸唇）
+			var top: float = y0 + (fi + 1.0) * riser
+			_box(sx, (top + y0 - 0.05) * 0.5, zc, tread + 0.02, top - y0 + 0.05, STAIR_W, C_STAIR)
+			# 踏步前缘防滑条（贴踏面，深色细条读作台阶收边）
+			_box(sx - tread * 0.5 + 0.055, top + 0.006, zc, 0.07, 0.012, STAIR_W - 0.2, C_FRAME)
+		# 斜坡碰撞：顶面为坡线整体上抬 0.055m（脚底贴踏面中心，陷脚≤约3cm），
+		# 西端沿坡延长 1.1m 埋入口地板下（穿出点在梯段起点西 0.1m，无凸唇卡脚），
+		# 东端止于平台西缘、顶高 y1+0.055，下接小斜楔落到平台（下楼不撞唇）。
+		var ang: float = atan2(fh, run)
 		var mid_x: float = x_start + run * 0.5
-		var mid_y: float = y0 + fh * 0.5
-		WB.box_rot(Vector3(mid_x - nx * 0.15, mid_y - ny * 0.15, zc),
-			Vector3(slope_len, 0.30, STAIR_W - 0.1), C_STAIR, Vector3(0, 0, ang), true)
-		# 两侧梯梁 + 扶手（斜置）+ 立柱
+		var mid_y: float = y0 + fh * 0.5 + 0.055
+		_collide_rot(Vector3(mid_x - cos(ang) * 0.55 + sin(ang) * 0.15,
+			mid_y - sin(ang) * 0.55 - cos(ang) * 0.15, zc),
+			Vector3(sqrt(run * run + fh * fh) + 1.1, 0.30, STAIR_W - 0.1), ang)
+		# 平台承托板：顶面自梯顶下 0.10m 缓升至平台视觉顶 y1-0.02，西端
+		# 在梯顶东 0.02m 且顶面低于梯顶胶囊底，梯顶接缝无立面挡脚
+		# （斜楔/平板西立面均曾实测卡住上行胶囊下缘）
+		_collide_slope(ramp_top + 0.02, y1 - 0.10, ramp_top + 0.65, y1 - 0.02, zc, STAIR_W - 0.1)
+		# 两侧：踢脚斜板（收踏步端头）+ 扶手/中栏 + 立柱（落踏面/平台/入口地板）。
+		# v0.3.1 根因修复：栏板碰撞与扶手西端收至梯段内（x_start+0.55/+0.35），
+		# 原斜板尖角伸进西门洞通行线（门中心 x=bay+0.95、栏板尖 x≈bay+1.13、
+		# z 在门洞内侧 0.26m），胶囊进门必被挡（真机「楼梯上不去」）。
 		for side_v in [-1.0, 1.0]:
 			var side: float = side_v
-			var ez: float = zc + side * (STAIR_W * 0.5 - 0.06)
-			WB.box_rot(Vector3(mid_x - nx * 0.30, mid_y - ny * 0.30, ez),
-				Vector3(slope_len, 0.42, 0.09), C_FRAME, Vector3(0, 0, ang))
+			var ez: float = zc + side * (STAIR_W * 0.5 - 0.05)
 			var hz: float = zc + side * (STAIR_W * 0.5 - 0.16)
-			WB.box_rot(Vector3(mid_x + nx * 0.92, mid_y + ny * 0.92, hz),
-				Vector3(slope_len, 0.07, 0.07), C_WOOD, Vector3(0, 0, ang))
-			# 扶手栏板纯碰撞（防身体/相机穿扶手，v0.1.1）：斜置薄板贴扶手内侧
-			WB.collide_box(Vector3(mid_x + nx * 0.55, mid_y + ny * 0.55, hz),
-				Vector3(slope_len, 0.85, 0.05), Vector3(0, 0, ang))
-			for p in range(4):
-				var t: float = (float(p) + 0.5) / 4.0
-				var px: float = x_start + run * t
-				var py: float = y0 + fh * t
-				_box(px, py + 0.44, hz, 0.05, 0.88, 0.05, C_FRAME)
+			# 踢脚斜板：梯段内收 0.1m 起，不进门洞
+			_box_rot_at(x_start + 0.1, y0 + fh * (0.1 / run) - 0.10,
+				ramp_top, y1 - 0.10, ez, 0.24, 0.05, C_STEEL)
+			# 扶手（木）+ 中栏（钢）：西端端柱起、东端越平台 0.3m 落平台端柱
+			_box_rot_at(x_start + 0.35, y0 + fh * (0.35 / run) + 0.95,
+				ramp_top + 0.3, y1 + fh * (0.3 / run) + 0.95, hz, 0.07, 0.09, C_WOOD)
+			_box_rot_at(x_start + 0.35, y0 + fh * (0.35 / run) + 0.52,
+				ramp_top + 0.3, y1 + fh * (0.3 / run) + 0.52, hz, 0.045, 0.045, C_FRAME)
+			# 扶手栏板纯碰撞（防身体穿扶手）：西端收至 x_start+0.55、东端 ramp_top-0.05
+			_collide_slope_plate(x_start + 0.55, y0 + fh * (0.55 / run),
+				ramp_top - 0.05, y1 - fh * (0.05 / run), hz)
+			# 立柱：底端埋入踏面下 0.03、顶端接扶手下缘，不悬空
+			var post_xs: Array[float] = [x_start + 0.35, ramp_top + 0.3]
+			var pi: int = 2
+			while pi < steps:
+				post_xs.append(x_start + (float(pi) + 0.5) * tread)
+				pi += 3
+			for px in post_xs:
+				var base_y: float
+				if px < x_start + tread:
+					base_y = y0 + riser # 首级踏面
+				elif px > ramp_top:
+					base_y = y1 # 平台
+				else:
+					var step_i: int = clampi(int((px - x_start) / tread), 0, steps - 1)
+					base_y = y0 + float(step_i + 1) * riser
+				var rail_y: float = y0 + fh * ((px - x_start) / run) + 0.95
+				_box(px, (base_y - 0.03 + rail_y) * 0.5, hz,
+					0.055, rail_y - base_y + 0.03, 0.055, C_FRAME)
+				_box(px, base_y + 0.012, hz, 0.13, 0.024, 0.13, C_FRAME) # 柱脚法兰盘贴踏面
+		# 洞口西缘边梁+收口钢条（楼板断口造型，不再裸露薄板边；梁底净高 fh-0.4）
+		_box(x_start - 0.02, y1 - 0.325, zc, 0.28, 0.15, STAIR_W + 0.5, C_FRAME)
+		_box(x_start + 0.012, y1 - 0.125, zc, 0.045, 0.25, STAIR_W, C_STEEL)
 		# 出梯平台视觉（无碰撞，东侧楼板已覆盖该区带碰撞，免双层碰撞面）：
 		# 顶面比上层楼板低 0.02 错高，避免共面 z-fighting（CR-35）
-		_box((hole_x1 + bay_x1) * 0.5, y0 + fh - 0.145, zc,
-			bay_x1 - hole_x1, 0.25, STAIR_W, C_FLOOR)
+		_box((ramp_top + bay_x1) * 0.5, y1 - 0.145, zc,
+			bay_x1 - ramp_top, 0.25, STAIR_W, C_FLOOR)
+		# 平台西缘防滑收边 + 入口平段门槛收边（与末级/首级踏面衔接读数）
+		_box(ramp_top + 0.05, y1 + 0.006, zc, 0.08, 0.012, STAIR_W - 0.2, C_FRAME)
+		_box(x_start - 0.07, y0 + 0.006, zc, 0.10, 0.012, STAIR_W - 0.2, C_FRAME)
+
+## 斜置视觉盒：两端点 (xa,ya)-(xb,yb) 为盒中心线，h=法向高，thick=z 向厚。
+static func _box_rot_at(xa: float, ya: float, xb: float, yb: float, z: float,
+		h: float, thick: float, color: Color) -> void:
+	var dx: float = xb - xa
+	var dy: float = yb - ya
+	var len: float = sqrt(dx * dx + dy * dy)
+	_emit("box", Vector3((xa + xb) * 0.5, (ya + yb) * 0.5, z),
+		Vector3(len, h, thick), color, Vector3(0, 0, atan2(dy, dx)), false)
+
+## 斜坡碰撞面：顶面过两端点，盒体在顶面下 0.12m。
+static func _collide_slope(xa: float, ya: float, xb: float, yb: float,
+		z: float, width: float) -> void:
+	var dx: float = xb - xa
+	var dy: float = yb - ya
+	var len: float = sqrt(dx * dx + dy * dy)
+	var ang: float = atan2(dy, dx)
+	_collide_rot(Vector3((xa + xb) * 0.5 + sin(ang) * 0.06,
+		(ya + yb) * 0.5 - cos(ang) * 0.06, z), Vector3(len, 0.12, width), ang)
+
+## 扶手栏板碰撞：底边贴坡线两端点、向上 0.85m 的斜置薄板。
+static func _collide_slope_plate(xa: float, ya: float, xb: float, yb: float, z: float) -> void:
+	var dx: float = xb - xa
+	var dy: float = yb - ya
+	var len: float = sqrt(dx * dx + dy * dy)
+	var ang: float = atan2(dy, dx)
+	_collide_rot(Vector3((xa + xb) * 0.5 - sin(ang) * 0.48,
+		(ya + yb) * 0.5 + cos(ang) * 0.48, z), Vector3(len, 0.85, 0.05), ang)
 
 ## 楼梯间围墙（远侧纵墙）。靠走廊侧纵墙由隔墙逻辑生成（走廊式）或在此补（开敞式）。
 static func _stairwell_walls(L: Dictionary, y: float, f: int, open_plan: bool) -> void:
@@ -300,6 +371,7 @@ static func _corridor_floors(L: Dictionary) -> void:
 	var s: int = L["s"]
 	var rooms: Array = _compute_rooms(L)
 	for f in range(floors):
+		_cur_floor = f
 		var y: float = _floor_y(L, f)
 		_floor_finish(L, y, f, true)
 		# ---- 走廊隔墙（带门洞） ----
@@ -472,17 +544,25 @@ static func _furnish_room(L: Dictionary, room: Dictionary, y: float, seed: int) 
 			_room_light((x0 + x1) * 0.5, y, fh, zc)
 			_furnish_classroom(x0, x1, zc, depth, y, seed)
 
-static func _blackboard(x0: float, zc: float, y: float) -> void:
-	# 西墙黑板 + 红色横幅条 + 粉笔槽
+## 西墙黑板。精细版 blackboard GLB（板长 4.7/中心高 1.78/板面朝 +z/
+## 讲台在板前 z=1.35）转 PI/2 使板面朝东、长轴沿 z，讲台落 x0+1.47
+## 近原讲台桌位；返回 true 时调用方跳过讲台桌防重叠。缺失回退程序化
+## 黑板+横幅+粉笔槽，返回 false。
+static func _blackboard(x0: float, zc: float, y: float) -> bool:
+	if _place_blender("blackboard", Vector3(x0 + 0.12, y, zc), PI / 2.0,
+			Vector3(4.7, 2.2, 1.75), Vector3(0.72, 0, 0)):
+		return true
 	_box(x0 + 0.10, y + 1.78, zc, 0.07, 1.5, 4.7, C_FRAME)
 	_box(x0 + 0.15, y + 1.78, zc, 0.05, 1.34, 4.5, C_BOARD)
 	_box(x0 + 0.22, y + 1.06, zc, 0.16, 0.05, 4.5, C_STEEL)
 	_box(x0 + 0.12, y + 2.78, zc, 0.06, 0.36, 3.4, C_RED)
+	return false
 
 static func _furnish_classroom(x0: float, x1: float, zc: float, depth: float, y: float, seed: int) -> void:
-	_blackboard(x0, zc, y)
-	# 讲台桌（朝东）+ 东墙公告栏；优先 Kenney 模型，失败回退程序化
-	if not _model_desk_set(x0 + 1.55, zc, y, Vector3(1, 0, 0), true):
+	var has_podium := _blackboard(x0, zc, y)
+	# 讲台桌（朝东）+ 东墙公告栏；精细版黑板 GLB 自带讲台则跳过，
+	# 否则优先 Kenney 模型，失败回退程序化
+	if not has_podium and not _model_desk_set(x0 + 1.55, zc, y, Vector3(1, 0, 0), true):
 		_desk_set(x0 + 1.55, zc, y, Vector3(1, 0, 0), true, seed)
 	_box(x1 - 0.10, y + 1.7, zc, 0.07, 1.25, 3.0, Color(0.72, 0.60, 0.42))
 	_box(x1 - 0.15, y + 1.7, zc, 0.04, 1.05, 2.8, Color(0.85, 0.88, 0.90))
@@ -508,8 +588,8 @@ static func _furnish_classroom(x0: float, x1: float, zc: float, depth: float, y:
 				_desk_set(dx, dz, y, Vector3(-1, 0, 0), false, seed + c * 10 + r, chair_c)
 
 static func _furnish_training(x0: float, x1: float, side: int, z_outer: float, zc: float, depth: float, y: float, seed: int) -> void:
-	_blackboard(x0, zc, y)
-	_desk_set(x0 + 1.55, zc, y, Vector3(1, 0, 0), true, seed)
+	if not _blackboard(x0, zc, y): # 精细版 GLB 自带讲台则跳过讲台桌
+		_desk_set(x0 + 1.55, zc, y, Vector3(1, 0, 0), true, seed)
 	# 实训台：3 张长台（长轴 z）+ 圆凳 + 台面设备箱
 	var bench_len: float = minf(depth - 1.6, 6.2)
 	for c in range(3):
@@ -587,6 +667,7 @@ static func _furnish_office(x0: float, x1: float, side: int, z_part: float, z_ou
 static func _open_floors(L: Dictionary, is_canteen: bool) -> void:
 	var floors: int = L["floors"]
 	for f in range(floors):
+		_cur_floor = f
 		var y: float = _floor_y(L, f)
 		_floor_finish(L, y, f, false)
 		_stairwell_walls(L, y, f, true)
@@ -671,6 +752,10 @@ static func _furnish_canteen(L: Dictionary, y: float, f: int) -> void:
 		col_i += 1
 
 static func _canteen_table(x: float, z: float, y: float, seed: int) -> void:
+	# 精细版 canteen_table GLB（桌+四椅+餐盘一体，桌面 1.90x1.01 同口径）
+	if _place_blender("canteen_table", Vector3(x, y, z), 0.0,
+			Vector3(1.90, 0.75, 1.90), Vector3.ZERO):
+		return
 	# 优先 Kenney table + 四把 chair（长边两侧各两把，面向餐桌），失败回退程序化连排座
 	if _place_model("table", Vector3(x, y, z), 0.0, 2.26,
 			Vector3(1.90, 0.75, 1.90), Vector3.ZERO):
@@ -833,13 +918,13 @@ static func _chair(x: float, z: float, y: float, facing: Vector3, color: Color) 
 	_obox(bp.x, y + 0.80, bp.y, 0.46, 0.58, 0.07, facing, color)
 
 static func _plant(x: float, y: float, z: float) -> void:
-	WB.cyl(Vector3(x, y + 0.28, z), Vector3(0.52, 0.56, 0.52), Color(0.62, 0.38, 0.28), true)
-	WB.sphere(Vector3(x, y + 1.05, z), Vector3(0.95, 1.05, 0.95), Color(0.24, 0.48, 0.26))
+	_emit("cyl", Vector3(x, y + 0.28, z), Vector3(0.52, 0.56, 0.52), Color(0.62, 0.38, 0.28), Vector3.ZERO, true)
+	_emit("sphere", Vector3(x, y + 1.05, z), Vector3(0.95, 1.05, 0.95), Color(0.24, 0.48, 0.26), Vector3.ZERO, false)
 
 # ---------------------------------------------------------------- 基础构件
 
 static func _box(x: float, y: float, z: float, sx: float, sy: float, sz: float, color: Color, collide: bool = false, kind: String = "box") -> void:
-	WB.box(Vector3(x, y, z), Vector3(sx, sy, sz), color, collide, 0.0, kind)
+	_emit(kind, Vector3(x, y, z), Vector3(sx, sy, sz), color, Vector3.ZERO, collide)
 
 ## 按朝向摆放的盒子：right_len=左右宽，fwd_len=前后深，facing 为轴向单位向量。
 static func _obox(x: float, y: float, z: float, right_len: float, h: float, fwd_len: float, facing: Vector3, color: Color, kind: String = "box", collide: bool = false) -> void:
@@ -848,7 +933,7 @@ static func _obox(x: float, y: float, z: float, right_len: float, h: float, fwd_
 		size = Vector3(fwd_len, h, right_len)
 	else:
 		size = Vector3(right_len, h, fwd_len)
-	WB.box(Vector3(x, y, z), size, color, collide, 0.0, kind)
+	_emit(kind, Vector3(x, y, z), size, color, Vector3.ZERO, collide)
 
 ## 在朝向坐标系里偏移：dr=向右，df=向前。返回世界 (x,z)。
 static func _off(x: float, z: float, facing: Vector3, dr: float, df: float) -> Vector2:
@@ -867,9 +952,11 @@ static func _wall_x(z: float, xa: float, xb: float, y0: float, h: float, thick: 
 			_box((cursor + dx0) * 0.5, y0 + h * 0.5, z, dx0 - cursor, h, thick, color, true)
 		# 门楣
 		_box(door.x, y0 + (door.z + h) * 0.5, z, door.y, h - door.z, thick, color, true)
-		# 门框
-		_box(dx0 + 0.035, y0 + door.z * 0.5, z, 0.07, door.z, thick + 0.07, C_FRAME)
-		_box(dx1 - 0.035, y0 + door.z * 0.5, z, 0.07, door.z, thick + 0.07, C_FRAME)
+		# 门框：两侧框埋入地面饰面下 + 上槛 + 门槛收边（框体完整落地不悬空）
+		_box(dx0 + 0.035, y0 + door.z * 0.5 - 0.01, z, 0.07, door.z + 0.02, thick + 0.07, C_FRAME)
+		_box(dx1 - 0.035, y0 + door.z * 0.5 - 0.01, z, 0.07, door.z + 0.02, thick + 0.07, C_FRAME)
+		_box(door.x, y0 + door.z - 0.035, z, door.y, 0.07, thick + 0.07, C_FRAME)
+		_box(door.x, y0 + 0.008, z, door.y, 0.016, thick + 0.12, C_STEEL)
 		cursor = maxf(cursor, dx1)
 	if xb > cursor + 0.01:
 		_box((cursor + xb) * 0.5, y0 + h * 0.5, z, xb - cursor, h, thick, color, true)
@@ -886,8 +973,10 @@ static func _wall_z(x: float, za: float, zb: float, y0: float, h: float, thick: 
 		if dz0 > cursor + 0.01:
 			_box(x, y0 + h * 0.5, (cursor + dz0) * 0.5, thick, h, dz0 - cursor, color, true)
 		_box(x, y0 + (door.z + h) * 0.5, door.x, thick, h - door.z, door.y, color, true) # 门楣
-		_box(x, y0 + door.z * 0.5, dz0 + 0.035, thick + 0.07, door.z, 0.07, C_FRAME)
-		_box(x, y0 + door.z * 0.5, dz1 - 0.035, thick + 0.07, door.z, 0.07, C_FRAME)
+		_box(x, y0 + door.z * 0.5 - 0.01, dz0 + 0.035, thick + 0.07, door.z + 0.02, 0.07, C_FRAME)
+		_box(x, y0 + door.z * 0.5 - 0.01, dz1 - 0.035, thick + 0.07, door.z + 0.02, 0.07, C_FRAME)
+		_box(x, y0 + door.z - 0.035, door.x, thick + 0.07, 0.07, door.y, C_FRAME)
+		_box(x, y0 + 0.008, door.x, thick + 0.12, 0.016, door.y, C_STEEL)
 		cursor = maxf(cursor, dz1)
 	if zb > cursor + 0.01:
 		_box(x, y0 + h * 0.5, (cursor + zb) * 0.5, thick, h, zb - cursor, color, true)
@@ -905,20 +994,19 @@ static func _hash01(n: int) -> float:
 ## - bunk  0.571×0.850×1.095m ×1.87 → 上下铺 1.07×1.59×2.05m，枕头在 -z 端
 ## - table 0.841×0.327×0.447m ×2.26 → 食堂餐桌 1.90×0.74×1.01m
 ## 子网格（desk 抽屉、bunk 枕头/被子等）按材质烘焙合并为单网格，
-## 每栋楼每种模型一个 MultiMeshInstance3D（custom_aabb=整栋包围盒做视锥剔除），
-## 不投影（与室内 inbox 批次一致）；碰撞为每套家具一个盒子，挂自有 StaticBody3D。
+## 每栋楼每层每种模型一个 MultiMeshInstance3D（v0.3.1 按层拆批供剔除，
+## custom_aabb=整栋包围盒做视锥剔除），不投影；碰撞为每套家具一个盒子，
+## 挂该层 StaticBody3D（远栋/非当前层由剔除控制器禁用形状）。
 
 static var _cur_building: String = ""
 static var _cur_bounds: AABB
 static var _furn_parent: Node3D
-static var _furn_root: Node3D
-static var _furn_body: StaticBody3D
 static var _furn_meshes: Dictionary = {} # model key -> ArrayMesh（失败为 null）
-static var _furn_xforms: Dictionary = {} # "building|model" -> Array[Transform3D]
-static var _furn_bounds: Dictionary = {} # "building|model" -> AABB
-static var _furn_mmis: Dictionary = {} # "building|model" -> MultiMeshInstance3D
+static var _furn_xforms: Dictionary = {} # "building|floor|model" -> Array[Transform3D]
+static var _furn_mmis: Dictionary = {} # "building|floor|model" -> MultiMeshInstance3D
 static var _furn_shapes: Dictionary = {} # "x|y|z" -> BoxShape3D
 static var _furn_failed: bool = false
+static var _blender_furn_meshes: Dictionary = {} # slug -> ArrayMesh/null（精细版家具，逐项回退不牵连 Kenney）
 
 static func _model_spec(key: String) -> Dictionary:
 	match key:
@@ -938,24 +1026,23 @@ static func _model_spec(key: String) -> Dictionary:
 
 ## 确保挂载点与模型就绪。任一模型加载失败则整体回退程序化（返回 false），
 ## 保证不会出现一半模型一半程序化的混排。
-static func _ensure_furniture() -> bool:
-	if _furn_failed:
-		return false
+static func _furn_parent_check() -> bool:
 	var parent: Node3D = WB._parent
 	if parent == null:
 		return false
-	if _furn_parent != parent or not is_instance_valid(_furn_root):
+	if _furn_parent != parent:
 		_furn_parent = parent
 		_furn_xforms.clear()
-		_furn_bounds.clear()
 		_furn_mmis.clear()
 		_furn_shapes.clear()
-		_furn_root = Node3D.new()
-		_furn_root.name = "InteriorFurniture"
-		parent.add_child(_furn_root)
-		_furn_body = StaticBody3D.new()
-		_furn_body.name = "InteriorFurnitureCollision"
-		_furn_root.add_child(_furn_body)
+	return true
+
+
+static func _ensure_furniture() -> bool:
+	if _furn_failed:
+		return false
+	if not _furn_parent_check():
+		return false
 	if _furn_meshes.is_empty():
 		for key in ["desk", "chair", "bunk", "table"]:
 			var mesh := _merged_model_mesh(key)
@@ -1046,10 +1133,9 @@ static func _place_model(key: String, pos: Vector3, yaw: float, scale_uniform: f
 	# 模型本地中心（原点在角上：x∈[0,w]、z∈[-d,0]）
 	var local_center := Vector3(size.x * 0.5, 0.0, -size.z * 0.5)
 	var origin: Vector3 = pos - basis * local_center
-	var batch_key := _cur_building + "|" + key
+	var batch_key := "%s|%d|%s" % [_cur_building, _cur_floor, key]
 	if not _furn_xforms.has(batch_key):
 		_furn_xforms[batch_key] = []
-		_furn_bounds[batch_key] = _cur_bounds
 	_furn_xforms[batch_key].append(Transform3D(basis, origin))
 	if collide_size != Vector3.ZERO:
 		var shape_key := "%s|%s|%s" % [snappedf(collide_size.x, 0.01),
@@ -1065,55 +1151,100 @@ static func _place_model(key: String, pos: Vector3, yaw: float, scale_uniform: f
 		cs.shape = shape
 		cs.transform = Transform3D(Basis(Vector3.UP, yaw),
 			pos + collide_offset + Vector3(0, collide_size.y * 0.5, 0))
-		_furn_body.add_child(cs)
+		_add_shape(cs)
 	return true
 
-## 每栋 build_interior 结束时把本栋家具变换刷进 MultiMesh（按栋分批做视锥剔除）。
+## 精细版 Blender 家具摆放（desk_chair/bunk_bed/canteen_table/
+## blackboard）：GLB 原点地面中心、真实米制缩放 1，合并网格进同一
+## 按栋×层 MultiMesh 批次与剔除结构（不逐件建节点）；材质保留 GLB
+## 自带（不套 Kenney 重映射）。逐项判定：标准版/单件缺失返回 false，
+## 调用方回退 Kenney/程序化，不牵连其他家具。碰撞口径同 _place_model。
+static func _place_blender(slug: String, pos: Vector3, yaw: float,
+		collide_size: Vector3, collide_offset: Vector3) -> bool:
+	if not BlenderProps.usable(slug):
+		return false
+	if not _furn_parent_check():
+		return false
+	if not _blender_furn_meshes.has(slug):
+		_blender_furn_meshes[slug] = BlenderProps.merged_mesh(slug)
+	if _blender_furn_meshes[slug] == null:
+		return false
+	var key := "blender_" + slug
+	var batch_key := "%s|%d|%s" % [_cur_building, _cur_floor, key]
+	if not _furn_xforms.has(batch_key):
+		_furn_xforms[batch_key] = []
+	_furn_xforms[batch_key].append(Transform3D(Basis(Vector3.UP, yaw), pos))
+	if collide_size != Vector3.ZERO:
+		var shape_key := "%s|%s|%s" % [snappedf(collide_size.x, 0.01),
+			snappedf(collide_size.y, 0.01), snappedf(collide_size.z, 0.01)]
+		var shape: BoxShape3D
+		if _furn_shapes.has(shape_key):
+			shape = _furn_shapes[shape_key]
+		else:
+			shape = BoxShape3D.new()
+			shape.size = collide_size
+			_furn_shapes[shape_key] = shape
+		var cs := CollisionShape3D.new()
+		cs.shape = shape
+		cs.transform = Transform3D(Basis(Vector3.UP, yaw),
+			pos + collide_offset + Vector3(0, collide_size.y * 0.5, 0))
+		_add_shape(cs)
+	return true
+
+
+## 每栋 build_interior 结束时把本栋家具变换刷进 MultiMesh（按栋×层分批，
+## MMI 挂该层根节点，剔除控制器整层开关；原点=栋中心，变换相对化）。
 static func _flush_furniture() -> void:
-	if _furn_failed or not is_instance_valid(_furn_root):
+	if _cur_root == null:
 		return
-	var counts: Array = []
+	var totals: Dictionary = {}
 	for batch_key in _furn_xforms.keys():
 		if not str(batch_key).begins_with(_cur_building + "|"):
 			continue
-		var model_key: String = str(batch_key).split("|")[1]
+		var parts: PackedStringArray = str(batch_key).split("|")
+		var floor_i: int = int(parts[1])
+		var model_key: String = parts[2]
 		var transforms: Array = _furn_xforms[batch_key]
-		var mmi: MultiMeshInstance3D
-		if _furn_mmis.has(batch_key):
-			mmi = _furn_mmis[batch_key]
-		else:
-			mmi = MultiMeshInstance3D.new()
-			mmi.name = "Furniture_" + str(batch_key).replace("|", "_")
-			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			# CR-02：visibility_range 按节点原点计距，原点必须放在该栋中心（此前在世界原点，
-			# 远建筑家具整批被剔除）；实例变换与 custom_aabb 相应改相对坐标。
-			var bounds: AABB = _furn_bounds[batch_key]
-			var center := Vector3(bounds.position.x + bounds.size.x * 0.5, 0.0,
-				bounds.position.z + bounds.size.z * 0.5)
-			mmi.position = center
-			mmi.custom_aabb = AABB(bounds.position - center, bounds.size)
-			# 室内家具 150m 外不可见（隔窗也看不清），整批剔除省顶点
-			mmi.visibility_range_end = 150.0
-			mmi.visibility_range_end_margin = 20.0
-			_furn_root.add_child(mmi)
-			_furn_mmis[batch_key] = mmi
+		var mesh: Mesh = _blender_furn_meshes.get(
+			model_key.trim_prefix("blender_")) \
+			if model_key.begins_with("blender_") else _furn_meshes.get(model_key)
+		if mesh == null:
+			continue
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "Furniture_%s_f%d" % [model_key, floor_i]
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.custom_aabb = AABB(_cur_bounds.position - _cur_center, _cur_bounds.size)
+		# 兜底距离剔除（控制器失效时也不全量画）：原点栋中心计距
+		mmi.visibility_range_end = 150.0
+		mmi.visibility_range_end_margin = 20.0
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = _furn_meshes[model_key]
+		mm.mesh = mesh
 		mm.instance_count = transforms.size()
 		for i in transforms.size():
 			var rel: Transform3D = transforms[i]
-			rel.origin -= mmi.position
+			rel.origin -= _cur_center
 			mm.set_instance_transform(i, rel)
 		mmi.multimesh = mm
-		counts.append("%s=%d" % [model_key, transforms.size()])
-	if not counts.is_empty():
+		_floor_root(floor_i).add_child(mmi)
+		_furn_mmis[batch_key] = mmi
+		totals[model_key] = int(totals.get(model_key, 0)) + transforms.size()
+	if not totals.is_empty():
+		var counts: Array = []
+		for k in totals.keys():
+			counts.append("%s=%d" % [k, int(totals[k])])
 		print("[Interior] furniture ", _cur_building, " ", " ".join(counts))
 
 ## 模型课桌椅一套。facing=学生朝向。desk 模型抽屉面朝 +z（学生侧），
 ## 故 desk 的 +z 对准 -facing；chair 坐者朝 +z，对准 facing。
 ## 碰撞为桌+椅合并盒（挂在 desk 摆放上），椅子本身不再单独加。
 static func _model_desk_set(x: float, z: float, y: float, facing: Vector3, teacher: bool) -> bool:
+	# 精细版学生课桌椅 desk_chair GLB 一体（双人桌+椅，学生朝 -z、
+	# 椅在 +z 侧；yaw 使 -z 对准 facing），讲台桌仍 Kenney/程序化。
+	if not teacher and _place_blender("desk_chair", Vector3(x, y, z),
+			atan2(-facing.x, -facing.z), Vector3(1.43, 0.80, 1.60),
+			-facing * 0.30):
+		return true
 	var desk_scale: float = 2.05 if teacher else 1.95
 	var desk_yaw: float = atan2(-facing.x, -facing.z)
 	var chair_yaw: float = atan2(facing.x, facing.z)
@@ -1130,5 +1261,219 @@ static func _model_desk_set(x: float, z: float, y: float, facing: Vector3, teach
 ## 模型上下铺：长轴沿 z，枕头端（模型 -z）朝外墙（side 方向）。
 static func _model_bunk(x: float, z: float, y: float, side: int) -> bool:
 	var yaw: float = PI if side > 0 else 0.0
+	# 精细版 bunk_bed GLB（长轴 z/枕头 -z 端，同 Kenney 朝向口径）
+	if _place_blender("bunk_bed", Vector3(x, y, z), yaw,
+			Vector3(1.07, 1.59, 2.05), Vector3.ZERO):
+		return true
 	return _place_model("bunk", Vector3(x, y, z), yaw, 1.87,
 		Vector3(1.07, 1.59, 2.05), Vector3.ZERO)
+
+# ---------------------------------------------------------------- 按栋×层批次与剔除（v0.3.1 性能）
+## 此前室内全部进 WB 全校全局批次（inbox/glow/glass 一批横跨校园），
+## AABB 永不被视锥/距离剔除：在教学楼1室内，全校 14 栋室内实例仍全量
+## 顶点处理（真机 FPS30 主因之一）。现按栋×楼层自建 MultiMesh 批次+
+## 每层 StaticBody，CullController 按相机位置开关：
+## - 相机在某栋内：只显示该栋当前层±1，其余栋整栋隐藏+碰撞形状禁用；
+## - 相机在栋外 28m 内：该栋全层显示（隔窗/门口可见室内，不穿帮）；
+## - 34m 外整栋隐藏（迟滞防边界闪烁；玻璃近不透明，远处室内本不可见）。
+## 碰撞形状禁用只影响远栋/非当前层：玩家/NPC 所在层±1 恒启用；
+## 传送跳变（相机单帧移动>18m）立即重算，不等轮询间隔。
+## 代价：可见 draw call 由全局 3 批变为当前栋约 3 层×(2~4 批)=6~12 个，
+## 但绘制实例数由全校室内总量降至单栋三层量级（见 docs/perf-stairs-v031.md）。
+
+static var _cur_floor: int = 0
+static var _cur_center: Vector3
+static var _cur_root: Node3D
+static var _cur_floors_n: int = 1
+static var _cur_fh: float = 3.6
+static var _emit_batches: Dictionary = {} # "floor|kind" -> {"t": Array, "c": Array}
+static var _floor_roots: Array = [] # Array[Node3D]
+static var _floor_bodies: Array = [] # Array[StaticBody3D]
+static var _floor_shapes: Array = [] # Array[Array[CollisionShape3D]]
+static var _cur_instances: int = 0
+static var _cur_shapes: int = 0
+static var _shape_cache: Dictionary = {}
+static var _mats: Dictionary = {}
+static var _meshes: Dictionary = {}
+static var _registry: Array = [] # Array[Dictionary] 供 CullController
+static var _reg_parent: Node3D
+static var _controller: CullController
+
+class CullController:
+	extends Node3D
+	var registry: Array = []
+	var _t: float = 1.0
+	var _last_cam: Vector3 = Vector3.INF
+
+	func _process(delta: float) -> void:
+		var cam := get_viewport().get_camera_3d()
+		if cam == null:
+			return
+		var pos := cam.global_position
+		_t += delta
+		# 传送/切机位跳变立即重算，避免落入碰撞未启用的楼层
+		if _t < 0.12 and pos.distance_squared_to(_last_cam) < 324.0:
+			return
+		_t = 0.0
+		_last_cam = pos
+		for entry_v in registry:
+			_update_entry(entry_v, pos)
+
+	func _update_entry(entry: Dictionary, cam: Vector3) -> void:
+		var bounds: AABB = entry["bounds"]
+		var inside: bool = cam.x >= bounds.position.x - 2.0 and cam.x <= bounds.end.x + 2.0 \
+			and cam.z >= bounds.position.z - 2.0 and cam.z <= bounds.end.z + 2.0 \
+			and cam.y >= -2.0 and cam.y <= bounds.end.y + 3.0
+		var dx: float = maxf(maxf(bounds.position.x - cam.x, cam.x - bounds.end.x), 0.0)
+		var dz: float = maxf(maxf(bounds.position.z - cam.z, cam.z - bounds.end.z), 0.0)
+		var dist: float = sqrt(dx * dx + dz * dz)
+		var mode: int = int(entry["mode"])
+		if inside:
+			mode = 2
+		elif dist < 28.0:
+			mode = 1
+		elif dist > 34.0:
+			mode = 0
+		elif mode < 0:
+			mode = 1
+		var floors: int = int(entry["floors"])
+		var cur: int = clampi(int(floor((cam.y - 0.35) / float(entry["fh"]))), 0, floors - 1)
+		if mode == int(entry["mode"]) and (mode != 2 or cur == int(entry["cur"])):
+			return
+		entry["mode"] = mode
+		entry["cur"] = cur
+		(entry["root"] as Node3D).visible = mode > 0
+		var roots: Array = entry["floor_roots"]
+		var shapes: Array = entry["floor_shapes"]
+		for f in range(floors):
+			var show: bool = mode == 1 or (mode == 2 and absi(f - cur) <= 1)
+			(roots[f] as Node3D).visible = show
+			for cs_v in shapes[f]:
+				var cs := cs_v as CollisionShape3D
+				if cs.disabled == show:
+					cs.set_deferred("disabled", not show)
+
+static func _begin_building(L: Dictionary) -> void:
+	var parent: Node3D = WB._parent
+	if _reg_parent != parent:
+		_reg_parent = parent
+		_registry = []
+		_shape_cache.clear()
+		_controller = CullController.new()
+		_controller.name = "InteriorCull"
+		_controller.registry = _registry
+		parent.add_child(_controller)
+	_cur_center = Vector3(float(L["cx"]), 0.0, float(L["cz"]))
+	_cur_floors_n = int(L["floors"])
+	_cur_fh = float(L["fh"])
+	_cur_floor = 0
+	_emit_batches.clear()
+	_floor_roots.clear()
+	_floor_bodies.clear()
+	_floor_shapes.clear()
+	_cur_instances = 0
+	_cur_shapes = 0
+	_cur_root = Node3D.new()
+	_cur_root.name = "Interior_" + _cur_building
+	_cur_root.position = _cur_center
+	parent.add_child(_cur_root)
+	for f in range(_cur_floors_n):
+		var root := Node3D.new()
+		root.name = "Floor%d" % f
+		_cur_root.add_child(root)
+		var body := StaticBody3D.new()
+		body.name = "Collision"
+		root.add_child(body)
+		_floor_roots.append(root)
+		_floor_bodies.append(body)
+		_floor_shapes.append([])
+
+static func _floor_root(f: int) -> Node3D:
+	return _floor_roots[clampi(f, 0, _cur_floors_n - 1)]
+
+## 室内视觉实例发射：按当前层×kind 入批；collide 时同步生成该层碰撞形状。
+static func _emit(kind: String, pos: Vector3, size: Vector3, color: Color,
+		rot: Vector3, collide: bool) -> void:
+	var key := "%d|%s" % [_cur_floor, kind]
+	if not _emit_batches.has(key):
+		_emit_batches[key] = {"t": [], "c": []}
+	var basis := Basis.from_euler(rot).scaled(size)
+	_emit_batches[key]["t"].append(Transform3D(basis, pos - _cur_center))
+	_emit_batches[key]["c"].append(color)
+	_cur_instances += 1
+	if collide:
+		var cs := CollisionShape3D.new()
+		cs.shape = _box_shape(size)
+		cs.transform = Transform3D(Basis.from_euler(rot), pos)
+		_add_shape(cs)
+
+## 纯碰撞斜置盒（楼梯斜坡/栏板），挂当前层 body。
+static func _collide_rot(pos: Vector3, size: Vector3, ang_z: float) -> void:
+	var cs := CollisionShape3D.new()
+	cs.shape = _box_shape(size)
+	cs.transform = Transform3D(Basis.from_euler(Vector3(0, 0, ang_z)), pos)
+	_add_shape(cs)
+
+static func _box_shape(size: Vector3) -> BoxShape3D:
+	var key := "%s|%s|%s" % [snappedf(size.x, 0.01), snappedf(size.y, 0.01), snappedf(size.z, 0.01)]
+	if _shape_cache.has(key):
+		return _shape_cache[key]
+	var shape := BoxShape3D.new()
+	shape.size = size
+	_shape_cache[key] = shape
+	return shape
+
+## cs.transform 为世界变换；挂入当前层 body 时转栋中心相对坐标并登记供剔除开关。
+static func _add_shape(cs: CollisionShape3D) -> void:
+	var f: int = clampi(_cur_floor, 0, _cur_floors_n - 1)
+	cs.transform.origin -= _cur_center
+	(_floor_bodies[f] as StaticBody3D).add_child(cs)
+	(_floor_shapes[f] as Array).append(cs)
+	_cur_shapes += 1
+
+static func _mat(kind: String) -> Material:
+	var mapped: String = "inbox" if kind == "box" else kind
+	if not _mats.has(mapped):
+		_mats[mapped] = WB._material(mapped)
+	return _mats[mapped]
+
+static func _mesh_for(kind: String) -> Mesh:
+	if not _meshes.has(kind):
+		_meshes[kind] = WB._mesh(kind)
+	return _meshes[kind]
+
+static func _flush_boxes() -> void:
+	for key in _emit_batches.keys():
+		var parts: PackedStringArray = str(key).split("|")
+		var floor_i: int = int(parts[0])
+		var kind: String = parts[1]
+		var transforms: Array = _emit_batches[key]["t"]
+		var colors: Array = _emit_batches[key]["c"]
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = _mesh_for(kind)
+		mm.instance_count = transforms.size()
+		for i in transforms.size():
+			mm.set_instance_transform(i, transforms[i])
+			mm.set_instance_color(i, colors[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "Batch_%s_f%d" % [kind, floor_i]
+		mmi.multimesh = mm
+		mmi.material_override = _mat(kind)
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.custom_aabb = AABB(_cur_bounds.position - _cur_center, _cur_bounds.size)
+		mmi.visibility_range_end = 170.0
+		mmi.visibility_range_end_margin = 20.0
+		_floor_root(floor_i).add_child(mmi)
+	_emit_batches.clear()
+
+static func _end_building() -> void:
+	_registry.append({
+		"root": _cur_root, "bounds": _cur_bounds,
+		"fh": _cur_fh,
+		"floors": _cur_floors_n, "floor_roots": _floor_roots.duplicate(),
+		"floor_shapes": _floor_shapes.duplicate(), "mode": -1, "cur": -1,
+	})
+	print("[Interior] ", _cur_building, " box_instances=", _cur_instances,
+		" collision_shapes=", _cur_shapes, " floors=", _cur_floors_n)

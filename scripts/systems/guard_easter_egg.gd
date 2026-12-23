@@ -63,7 +63,7 @@ var _cur_anim := ""
 var _bubble: Label3D
 var _ebike_visual: Node3D
 var _car_visual: Node3D
-var _wheels: Array[MeshInstance3D] = []
+var _wheels: Array[Node3D] = [] # 程序化轮或 GLB 活动组枢轴
 var _light_red: StandardMaterial3D
 var _light_blue: StandardMaterial3D
 var _black: ColorRect
@@ -400,7 +400,8 @@ func _pose_for_mode(speed: float) -> void:
 				_anim.speed_scale = 1.0
 	for w in _wheels:
 		if w.visible and speed > 0.1:
-			w.rotation.x += speed / 0.34 * get_process_delta_time()
+			w.rotation.x += float(w.get_meta("spin_sign", 1.0)) \
+				* speed / 0.34 * get_process_delta_time()
 
 func _play_anim(anim_name: String) -> void:
 	if _anim == null or _cur_anim == anim_name:
@@ -625,35 +626,54 @@ func _build_vehicles() -> void:
 	_ebike_visual = Node3D.new()
 	_ebike_visual.name = "GuardEBike"
 	_guard.add_child(_ebike_visual)
-	var dark := Color.html("#1c1e22")
-	var chrome := Color.html("#c8ccd2")
-	for wz in [0.62, -0.58]:
-		var wheel := _part(_ebike_visual, Vector3(0, 0.31, wz),
-				Vector3(0.11, 0.62, 0.62), dark, Vector3(0, 0, PI / 2), 1)
-		_wheels.append(wheel)
-		_part(_ebike_visual, Vector3(0, 0.31, wz), Vector3(0.14, 0.2, 0.2),
-				chrome, Vector3(0, 0, PI / 2), 1)
-	_part(_ebike_visual, Vector3(0, 0.72, 0.58), Vector3(0.07, 0.85, 0.07),
-			chrome, Vector3(deg_to_rad(-14), 0, 0)) # 前叉
-	_part(_ebike_visual, Vector3(0, 0.98, 0.52), Vector3(0.34, 0.42, 0.22),
-			NAVY, Vector3(deg_to_rad(-10), 0, 0)) # 车头罩
-	_part(_ebike_visual, Vector3(0, 1.02, 0.65), Vector3(0.2, 0.16, 0.06),
-			Color.html("#fff3b0"), Vector3.ZERO, 0, 0.8) # 车灯
-	_part(_ebike_visual, Vector3(0, 1.18, 0.46), Vector3(0.58, 0.045, 0.045), dark) # 车把
-	for lr in [-1.0, 1.0]:
-		_part(_ebike_visual, Vector3(lr * 0.3, 1.32, 0.46), Vector3(0.025, 0.26, 0.025), chrome)
-		_part(_ebike_visual, Vector3(lr * 0.33, 1.47, 0.46), Vector3(0.17, 0.12, 0.03), dark)
-	_part(_ebike_visual, Vector3(0, 0.3, 0.05), Vector3(0.4, 0.07, 0.62), dark) # 脚踏板
-	_part(_ebike_visual, Vector3(0, 0.52, -0.32), Vector3(0.42, 0.5, 0.72), NAVY) # 车身
-	_part(_ebike_visual, Vector3(0, 0.86, -0.3), Vector3(0.4, 0.14, 0.78), dark) # 座椅
-	_part(_ebike_visual, Vector3(0, 0.98, -0.78), Vector3(0.42, 0.34, 0.4),
-			Color.html("#f2f2f2")) # 白色尾箱
-	_part(_ebike_visual, Vector3(-0.12, 1.18, -0.78), Vector3(0.14, 0.07, 0.2),
-			Color.html("#e33b3b"), Vector3.ZERO, 0, 0.6)
-	_part(_ebike_visual, Vector3(0.12, 1.18, -0.78), Vector3(0.14, 0.07, 0.2),
-			Color.html("#2b6fe3"), Vector3.ZERO, 0, 0.6)
-	_part(_ebike_visual, Vector3(0, 0.72, -0.98), Vector3(0.24, 0.1, 0.05),
-			Color.html("#d92b2b"), Vector3.ZERO, 0, 0.6) # 尾灯
+	# 精细版 ebike GLB（车头 -z，转 PI 对齐门卫电车 +z；深蓝车漆+
+	# 红蓝警灯保留在尾箱顶，轮组接滚动动画——根节点转 PI 后本地
+	# 滚动符号取反）。巡逻车 GLB car 尺寸/坐姿与门卫小车不匹配，
+	# 保持程序化。缺失回退程序化电车。
+	if BlenderProps.usable("ebike"):
+		var inst := BlenderProps.instantiate("ebike")
+		inst.rotation.y = PI
+		_ebike_visual.add_child(inst)
+		BlenderProps.recolor(inst, {"paint": NAVY})
+		for gname in ["wheel_f", "wheel_r"]:
+			var wheel := BlenderProps.wrap_group(inst, gname)
+			if wheel != null:
+				wheel.set_meta("spin_sign", -1.0)
+				_wheels.append(wheel)
+		_part(_ebike_visual, Vector3(-0.12, 1.18, -0.78), Vector3(0.14, 0.07, 0.2),
+				Color.html("#e33b3b"), Vector3.ZERO, 0, 0.6)
+		_part(_ebike_visual, Vector3(0.12, 1.18, -0.78), Vector3(0.14, 0.07, 0.2),
+				Color.html("#2b6fe3"), Vector3.ZERO, 0, 0.6)
+	else:
+		var dark := Color.html("#1c1e22")
+		var chrome := Color.html("#c8ccd2")
+		for wz in [0.62, -0.58]:
+			var wheel := _part(_ebike_visual, Vector3(0, 0.31, wz),
+					Vector3(0.11, 0.62, 0.62), dark, Vector3(0, 0, PI / 2), 1)
+			_wheels.append(wheel)
+			_part(_ebike_visual, Vector3(0, 0.31, wz), Vector3(0.14, 0.2, 0.2),
+					chrome, Vector3(0, 0, PI / 2), 1)
+		_part(_ebike_visual, Vector3(0, 0.72, 0.58), Vector3(0.07, 0.85, 0.07),
+				chrome, Vector3(deg_to_rad(-14), 0, 0)) # 前叉
+		_part(_ebike_visual, Vector3(0, 0.98, 0.52), Vector3(0.34, 0.42, 0.22),
+				NAVY, Vector3(deg_to_rad(-10), 0, 0)) # 车头罩
+		_part(_ebike_visual, Vector3(0, 1.02, 0.65), Vector3(0.2, 0.16, 0.06),
+				Color.html("#fff3b0"), Vector3.ZERO, 0, 0.8) # 车灯
+		_part(_ebike_visual, Vector3(0, 1.18, 0.46), Vector3(0.58, 0.045, 0.045), dark) # 车把
+		for lr in [-1.0, 1.0]:
+			_part(_ebike_visual, Vector3(lr * 0.3, 1.32, 0.46), Vector3(0.025, 0.26, 0.025), chrome)
+			_part(_ebike_visual, Vector3(lr * 0.33, 1.47, 0.46), Vector3(0.17, 0.12, 0.03), dark)
+		_part(_ebike_visual, Vector3(0, 0.3, 0.05), Vector3(0.4, 0.07, 0.62), dark) # 脚踏板
+		_part(_ebike_visual, Vector3(0, 0.52, -0.32), Vector3(0.42, 0.5, 0.72), NAVY) # 车身
+		_part(_ebike_visual, Vector3(0, 0.86, -0.3), Vector3(0.4, 0.14, 0.78), dark) # 座椅
+		_part(_ebike_visual, Vector3(0, 0.98, -0.78), Vector3(0.42, 0.34, 0.4),
+				Color.html("#f2f2f2")) # 白色尾箱
+		_part(_ebike_visual, Vector3(-0.12, 1.18, -0.78), Vector3(0.14, 0.07, 0.2),
+				Color.html("#e33b3b"), Vector3.ZERO, 0, 0.6)
+		_part(_ebike_visual, Vector3(0.12, 1.18, -0.78), Vector3(0.14, 0.07, 0.2),
+				Color.html("#2b6fe3"), Vector3.ZERO, 0, 0.6)
+		_part(_ebike_visual, Vector3(0, 0.72, -0.98), Vector3(0.24, 0.1, 0.05),
+				Color.html("#d92b2b"), Vector3.ZERO, 0, 0.6) # 尾灯
 	_build_patrol_car()
 
 ## 保安巡逻车（面朝 +Z）：白车身深蓝腰线 + 透明车窗（可见门卫驾驶）

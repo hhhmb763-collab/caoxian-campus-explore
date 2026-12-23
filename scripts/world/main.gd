@@ -92,7 +92,8 @@ func _ready() -> void:
 	_settings = GameSettings.new()
 	_settings.load_settings()
 	_setup_environment()
-	Campus.build(self)
+	# 单安装包版本模式：默认标准版程序化建筑，精细版用 Blender 精细建筑
+	Campus.build(self, _settings.edition == "fine")
 	_setup_props()
 	_setup_player()
 	_setup_weather()
@@ -1334,6 +1335,34 @@ func _maybe_screenshot() -> void:
 			for c in get_children():
 				if c is CanvasLayer:
 					(c as CanvasLayer).visible = false
+		"blender_main", "blender_teaching", "blender_stand", "blender_gate", "blender_overview":
+			# Blender 精细版同机位对比（正午晴天 UI 隐藏；机位复用既有基线：
+			# main=semi_main 广场朝北、teaching=semi_teaching 教学楼1南、
+			# overview=overview 高空；stand 操场内朝东看台全宽、gate 校门正南
+			# 轴线（gate_compare 机位框不住校门，实测后改此机位）。
+			# 标准版跑同 mode 即程序化对照图，精细版跑即 GLB 图）
+			_hour = 12.0
+			_apply_time()
+			_weather.set_weather("sunny")
+			match mode:
+				"blender_main":
+					_player.teleport(Vector3(-46, 0.4, 92), 0)
+				"blender_teaching":
+					_player.teleport(Vector3(33, 0.4, 140), 0)
+				"blender_stand":
+					_player.teleport(Vector3(132, 8, 47), 90)
+					_player.toggle_fly(true)
+					_player.set("_pitch", -0.08)
+				"blender_gate":
+					_player.teleport(Vector3(-50, 10, 205), 0)
+					_player.toggle_fly(true)
+					_player.set("_pitch", -0.08)
+				"blender_overview":
+					_player.teleport(Vector3(-50, 150, 300), 0)
+					_player.toggle_fly(true)
+			for c in get_children():
+				if c is CanvasLayer:
+					(c as CanvasLayer).visible = false
 		"hq_night":
 			# 与 hq_plaza 同机位夜景（路灯 Glow/窗户亮灯，不开手电）
 			_hour = 21.5
@@ -1559,6 +1588,8 @@ func _apply_time() -> void:
 		_glass_mat.emission_enabled = night > 0.45
 		_glass_mat.emission = Color(1.0, 0.82, 0.5)
 		_glass_mat.emission_energy_multiplier = (night - 0.45) * 1.1
+	# Blender 精细版亮窗（glass_lit 材质）同口径驱动；标准版无此材质为空操作
+	BlenderBuildings.set_night_glow(clampf((night - 0.45) / 0.55, 0.0, 1.0))
 
 func _toggle_view() -> void:
 	_third_person = not _third_person

@@ -22,3 +22,4 @@ Quaternius 新包 QAL 许可禁止再分发资产本身，QAL 模型不入公开
 - G2 PBR 细节贴图 `assets/textures/{wall,ground,asphalt,paving,plaza,roof}_detail.png`（512×512）与 `{wall,ground,roof}_normal.png`（256×256）：程序化生成（周期值噪声 FBM + 图案绘制，法线由高度场求导，OpenGL 式 X+/Y+/Z+），自有生成、无第三方素材、无需许可；灰度细节图乘实例色使用。导入为无损（compress/mode=0，CR-86 后定版：ETC2 VRAM 编码在 headless 导入挂起，见 docs/performance-dual-platform.md），mipmap 开启。
 - v0.3.0 G2 瓷砖贴图 `assets/textures/wall_tile_detail.png` 与 `wall_tile_normal.png`：同上程序化生成（瓷砖分缝图案+高度场法线），自有生成、无第三方素材、无需许可；无损导入+mipmap（CR-99）。
 - 人物校服贴图 `assets/textures/character_*.jpg`（512/1024）：基于 Quaternius CC0 基础人物 UV 重绘校服（红白/蓝黑/教师），自有绘制；无损导入，v0.3.0 起开启 mipmap（CR-99）。
+| `assets/models/blender/*.glb`（43件） | 本项目 Blender Python 脚本自制（tools/blender/build_gate.py、build_building.py、build_prop.py，GitHub Actions 云端生成） | 自制资产，随本仓库 MIT 发布 | 建筑/载具/道具/家具/动物精细版，尺寸对齐 data/campus.json 与程序化版 |
