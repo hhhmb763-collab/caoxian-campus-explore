@@ -16,7 +16,7 @@ def reset_scene():
     scene.unit_settings.scale_length = 1.0
     return scene
 
-def material(name, hex_color, roughness=0.85, metallic=0.0):
+def material(name, hex_color, roughness=0.85, metallic=0.0, noise=0.0):
     mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes["Principled BSDF"]
@@ -27,28 +27,103 @@ def material(name, hex_color, roughness=0.85, metallic=0.0):
     bsdf.inputs["Base Color"].default_value = (*lin, 1.0)
     bsdf.inputs["Roughness"].default_value = roughness
     bsdf.inputs["Metallic"].default_value = metallic
+    if noise > 0:
+        # 程序化噪点凹凸（预览质感；glTF 不导出节点，游戏内靠几何+粗糙度）
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        tex = nodes.new("ShaderNodeTexNoise")
+        tex.inputs["Scale"].default_value = noise
+        tex.inputs["Detail"].default_value = 4.0
+        bump = nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.25
+        bump.inputs["Distance"].default_value = 0.05
+        links.new(tex.outputs["Fac"], bump.inputs["Height"])
+        links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
-def box(name, loc, dims, mat, rot_z=0.0):
+def box(name, loc, dims, mat, rot_z=0.0, bevel=0.0, rot=None):
     bpy.ops.mesh.primitive_cube_add(location=loc)
     obj = bpy.context.active_object
     obj.name = name
     obj.dimensions = dims
-    obj.rotation_euler[2] = rot_z
+    obj.rotation_euler = rot if rot else (0, 0, rot_z)
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    if bevel > 0:
+        # 边缘倒角：去积木塑料感的关键（导出 apply 时烘焙进网格）
+        mod = obj.modifiers.new("bevel", "BEVEL")
+        mod.width = min(bevel, min(dims) * 0.45)
+        mod.segments = 2
     if mat:
         obj.data.materials.append(mat)
-    # 简单立方体 UV 已自带，足够半写实纯色/PBR 平铺
     return obj
 
-def cylinder(name, loc, radius, depth, mat, vertices=16):
+def cylinder(name, loc, radius, depth, mat, vertices=16, rot=(0, 0, 0)):
     bpy.ops.mesh.primitive_cylinder_add(location=loc, radius=radius,
                                         depth=depth, vertices=vertices)
     obj = bpy.context.active_object
     obj.name = name
+    obj.rotation_euler = rot
     if mat:
         obj.data.materials.append(mat)
     return obj
+
+def cone(name, loc, radius, depth, mat, vertices=4, rot=(0, 0, 0)):
+    bpy.ops.mesh.primitive_cone_add(location=loc, radius1=radius, radius2=0.0,
+                                    depth=depth, vertices=vertices)
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.rotation_euler = rot
+    if mat:
+        obj.data.materials.append(mat)
+    return obj
+
+def sphere(name, loc, scale, mat):
+    bpy.ops.mesh.primitive_ico_sphere_add(location=loc, radius=1.0,
+                                          subdivisions=2)
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.scale = scale
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    for poly in obj.data.polygons:
+        poly.use_smooth = True
+    if mat:
+        obj.data.materials.append(mat)
+    return obj
+
+_FONT = None
+def text3d(name, body, loc, size, mat, rot=(math.radians(90), 0, 0),
+           extrude=0.06, line_spacing=1.15):
+    """真实立体字（金字招牌）。云端 runner 装 fonts-noto-cjk 后加载；
+    无字体时回退默认字体（中文会缺字，CI 已装字体保证可用）。"""
+    global _FONT
+    if _FONT is None:
+        for path in ("/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+                     "/usr/share/fonts/truetype/noto/NotoSerifCJK-Bold.ttc"):
+            if os.path.exists(path):
+                _FONT = bpy.data.fonts.load(path)
+                break
+        else:
+            _FONT = False
+    bpy.ops.object.text_add(location=loc)
+    obj = bpy.context.active_object
+    obj.name = name
+    curve = obj.data
+    curve.body = body
+    curve.size = size
+    curve.extrude = extrude
+    curve.bevel_depth = 0.008
+    curve.align_x = "CENTER"
+    curve.align_y = "CENTER"
+    curve.line_spacing = line_spacing
+    if _FONT:
+        curve.font = _FONT
+    obj.rotation_euler = rot
+    if mat:
+        curve.materials.append(mat)
+    # 转网格进 GLB（文字对象 glTF 不导出）
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.convert(target="MESH")
+    return bpy.context.active_object
 
 def tri_count():
     total = 0
@@ -70,7 +145,7 @@ def export_glb(rel_path, max_tris=30000):
     print(f"[blender] exported {out} {os.path.getsize(out)} bytes")
     return out
 
-def render_preview(rel_path, cam_loc, look_at, resolution=(1280, 720)):
+def render_preview(rel_path, cam_loc, look_at, resolution=(1280, 720), lens=50):
     """Cycles CPU 低采样预览（runner 无 GPU，EEVEE 需 OpenGL 不可靠）。"""
     scene = bpy.context.scene
     # 太阳 + 天空
@@ -87,6 +162,7 @@ def render_preview(rel_path, cam_loc, look_at, resolution=(1280, 720)):
     cam = bpy.context.active_object
     direction = [look_at[i] - cam_loc[i] for i in range(3)]
     cam.rotation_euler = direction_to_euler(direction)
+    cam.data.lens = lens
     scene.camera = cam
     scene.render.engine = "CYCLES"
     scene.cycles.samples = 32
