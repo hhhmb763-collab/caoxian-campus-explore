@@ -182,6 +182,25 @@ for i in range(3):
 cylinder("guard_drain", (GX + 3.62, GY + 2.35, 1.7), 0.06, 3.4, silver,
          vertices=10)
 
+# ================= 门楣（campus.gd _gate_base，Godot z=136 -> y=26） =================
+white_text = material("white_text", "#f5f5f2", roughness=0.5)
+for s in (-1, 1):
+    box(f"lintel_pillar_base_{s}", (s * 15, 26, 0.25), (3.1, 3.1, 0.5), stone,
+        bevel=0.04)
+    box(f"lintel_pillar_{s}", (s * 15, 26, 3.2), (2.2, 2.2, 6.0), wall,
+        bevel=0.05)
+    box(f"lintel_pillar_band_{s}", (s * 15, 26, 5.2), (2.45, 2.45, 0.28),
+        stone_light, bevel=0.02)
+    box(f"lintel_pillar_cap_{s}", (s * 15, 26, 6.45), (3.0, 3.0, 0.55), trim,
+        bevel=0.04)
+box("lintel_beam", (0, 26, 7.35), (34, 1.25, 1.6), trim, bevel=0.05)
+box("lintel_beam_top", (0, 26, 8.28), (34.6, 1.55, 0.28), stone_light, bevel=0.03)
+box("lintel_beam_line", (0, 25.34, 6.68), (33.6, 0.06, 0.12), gold)
+text3d("lintel_sign_s", "曹县高级技工学校", (0, 25.3, 7.35), 3.4, white_text,
+       extrude=0.05)
+text3d("lintel_sign_n", "曹县高级技工学校", (0, 26.7, 7.35), 3.4, white_text,
+       extrude=0.05, rot=(math.radians(90), 0, math.radians(180)))
+
 # ================= 预览环境（不导出） =================
 asphalt = material("preview_asphalt", "#4a4d52", noise=18.0)
 paving = material("preview_paving", "#b9b6ab", noise=12.0)
