@@ -113,7 +113,8 @@ def text3d(name, body, loc, size, mat, rot=(math.radians(90), 0, 0),
     curve.bevel_depth = 0.008
     curve.align_x = "CENTER"
     curve.align_y = "CENTER"
-    curve.line_spacing = line_spacing
+    if hasattr(curve, "space_line"):
+        curve.space_line = line_spacing
     if _FONT:
         curve.font = _FONT
     obj.rotation_euler = rot
