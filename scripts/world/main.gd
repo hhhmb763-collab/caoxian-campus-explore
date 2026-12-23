@@ -1322,6 +1322,18 @@ func _maybe_screenshot() -> void:
 			for c in get_children():
 				if c is CanvasLayer:
 					(c as CanvasLayer).visible = false # 基线同口径 UI 隐藏
+		"gate_compare":
+			# Blender 校门精细版同机位对比（docs/blender_preview_gate.png：
+			# 相机 Godot 约 (-9,19,215) 朝西北看校门，正午晴天 UI 隐藏）
+			_hour = 12.0
+			_apply_time()
+			_weather.set_weather("sunny")
+			_player.teleport(Vector3(-9, 17, 215), 38)
+			_player.toggle_fly(true)
+			_player.set("_pitch", -0.16)
+			for c in get_children():
+				if c is CanvasLayer:
+					(c as CanvasLayer).visible = false
 		"hq_night":
 			# 与 hq_plaza 同机位夜景（路灯 Glow/窗户亮灯，不开手电）
 			_hour = 21.5
