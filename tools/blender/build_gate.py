@@ -53,7 +53,7 @@ ground = box("preview_ground", (0, 0, -0.05), (70, 40, 0.1),
              material("ground", "#9aa08f"))
 
 render_preview("docs/blender_preview_gate.png",
-               cam_loc=(26, -34, 12), look_at=(-4, 0, 5))
+               cam_loc=(34, -52, 15), look_at=(-3, 0, 6))
 # 导出前删预览地面/相机/太阳，只留模型本体
 import bpy
 for obj in list(bpy.data.objects):

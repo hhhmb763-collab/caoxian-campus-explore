@@ -70,7 +70,7 @@ jobs:
       - name: Run modeling script (headless)
         run: |
           SCRIPT="${{ inputs.script || 'build_gate.py' }}"
-          ~/blender/blender -b --factory-startup \
+          ~/blender/blender -b --factory-startup --python-exit-code 1 \
             --python "tools/blender/${SCRIPT}" 2>&1 | tee /tmp/blender.log
           grep -E "\[blender\] (triangles|exported|rendered)" /tmp/blender.log
 
