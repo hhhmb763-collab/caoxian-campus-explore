@@ -28,8 +28,7 @@ var _env: Environment
 var _sky_mat: ProceduralSkyMaterial
 var _quality_env: QualityEnv # v0.2.0 G1/G3/G5：按实际渲染方法分流高画质环境
 var _npcs: Array[NPC] = []
-var _trees: MultiMeshInstance3D
-var _tree_total: int = 0
+# G4 植被批处理/密度/阴影分级在 CampusVegetation（vegetation.gd）
 var _btn_spawn: Button
 var _btn_drive: Button
 var _btn_exit: Button
@@ -42,7 +41,6 @@ var _hour: float = 10.0
 var _time_auto: bool = false
 var _btn_time: Button
 var _flashlight: SpotLight3D
-var _lamp_mat: StandardMaterial3D
 var _glass_mat: StandardMaterial3D
 # 视角/校服
 var _third_person: bool = true # 默认第三人称（主角模型/弹簧臂在 Player 内）
@@ -65,6 +63,23 @@ var _dialog_label: Label
 var _dialogue: Dictionary = {}
 var _toast: Label
 var _toast_timer: float = 0.0
+# v0.2.1 主界面/暂停/生命周期/探索任务
+var _menu: MainMenu
+var _menu_camera: Camera3D
+var _menu_angle: float = 0.65
+var _menu_mode: String = "menu" ## menu / pause / ""（游戏中）
+var _in_game: bool = false
+var _lifecycle: LifecycleManager
+var _tasks: TaskSystem
+var _task_panel: TaskPanel
+var _side_layer: CanvasLayer
+var _bike_layer: CanvasLayer
+var _nav_from_task: bool = false
+var _restore_hint: String = ""
+# v0.3.0 集成：智能画质自动档控制器 + 联机面板（单机零影响，不进房不上报）
+var _auto_quality: AutoQualityController
+var _multiplayer: MultiplayerPanel
+var _last_report_yaw: float = PI # 模型 +Z 世界 yaw，静止保持上次朝向
 # [名称, x, z, 半径];CR-30 校门点移到门楼处(z=138)半径6,距出生点(z=152)14m不再出生自动打卡
 const CHECKIN_POINTS := [
 	["校门", -50.0, 138.0, 6.0], ["中央广场", -46.0, 58.0, 9.0], ["主楼", -46.0, 26.0, 9.0],
@@ -90,6 +105,7 @@ func _ready() -> void:
 	_setup_ui()
 	_setup_guard()
 	_apply_settings()
+	_setup_v021()
 	# 下一帧表面就绪后再申一次帧率档：启动期 max_fps=120 请求高刷，
 	# 此处落到用户档位，防安卓 Surface/Swappy 停在启动值或 60Hz
 	_apply_settings.call_deferred()
@@ -145,26 +161,6 @@ func _setup_props() -> void:
 	_setup_trees()
 	_setup_cars()
 
-## 提取 GLB 内第一个 MeshInstance3D 的网格与材质（用于 MultiMesh 批处理）
-func _glb_mesh(path: String) -> Array:
-	var scene: PackedScene = load(path)
-	if scene == null:
-		push_warning("模型加载失败: " + path)
-		return []
-	var inst: Node = scene.instantiate()
-	var found: Array = []
-	var stack: Array[Node] = [inst]
-	while not stack.is_empty():
-		var n: Node = stack.pop_back()
-		if n is MeshInstance3D:
-			var mi := n as MeshInstance3D
-			found = [mi.mesh, mi.get_surface_override_material(0)]
-			break
-		for c in n.get_children():
-			stack.append(c)
-	inst.free()
-	return found
-
 ## CR-11 点位剔除:不在建筑(留2.5m)/场地(留1.5m)/道路中央(道路 AABB 内缩1m)内。
 ## Campus 侧无 is_point_blocked 接口,此处用 Campus.buildings()/areas() 与
 ## Campus.data().roads 自查(数据驱动,改 campus.json 自动跟随)。
@@ -195,11 +191,12 @@ func _filter_spots(raw: Array[Vector3]) -> Array[Vector3]:
 			out.append(p)
 	return out
 
+## G4 半写实植被全校：既有树位布点/剔除不变，广场绿化带 14 树位为样板
+## 新增并经用户确认保留（坐标/树种轮换见 vegetation.gd）；三树种程序化
+## 不规则树冠替 Kenney 单橡树，灌木/草地/花坛登记队列一并建批。
+## 密度与阴影分级在 _apply_settings 调 CampusVegetation 接口。
 func _setup_trees() -> void:
-	var got := _glb_mesh("res://assets/models/kenney-tree-oak.glb")
-	if got.is_empty():
-		return
-	# 沿主干道/广场/操场边布树（避开建筑与道路中心），Kenney 橡树高约1.23m，×5≈6m
+	# 沿主干道/广场/操场边布树（避开建筑与道路中心）
 	var spots: Array[Vector3] = []
 	for z in range(-150, 151, 18):
 		spots.append(Vector3(-88, 0, z))
@@ -213,39 +210,12 @@ func _setup_trees() -> void:
 	for z in range(-30, 121, 20):
 		spots.append(Vector3(78, 0, z))
 	spots = _filter_spots(spots) # CR-11 剔除建筑/球场/跑道/看台/道路中央的树位
-	# Kenney 橡树叶色偏青绿，按航拍校准为灰绿（逐 surface 改材质，保留树干色）
-	var tree_mesh: Mesh = (got[0] as Mesh).duplicate()
-	for si in tree_mesh.get_surface_count():
-		var sm := StandardMaterial3D.new()
-		sm.roughness = 0.95
-		sm.albedo_color = Color.html("#527a48") if si == 0 else Color.html("#6b4a33")
-		tree_mesh.surface_set_material(si, sm)
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = tree_mesh
-	mm.instance_count = spots.size()
-	for i in spots.size():
-		var s: float = 4.4 + float((i * 37) % 10) * 0.18
-		var basis := Basis(Vector3.UP, float(i) * 1.7).scaled(Vector3.ONE * s)
-		mm.set_instance_transform(i, Transform3D(basis, spots[i]))
-	_trees = MultiMeshInstance3D.new()
-	_trees.name = "Trees"
-	_trees.multimesh = mm
-	# 不覆盖材质：保留 GLB 自带贴图材质（覆盖会丢贴图变纯色）
-	add_child(_trees)
-	_tree_total = spots.size()
-	# 树干碰撞（少量静态盒）
-	var body := StaticBody3D.new()
-	body.name = "TreeCollision"
-	add_child(body)
-	var shape := CylinderShape3D.new()
-	shape.radius = 0.35
-	shape.height = 3.0
-	for p in spots:
-		var cs := CollisionShape3D.new()
-		cs.shape = shape
-		cs.position = p + Vector3(0, 1.5, 0)
-		body.add_child(cs)
+	# 广场 14 树位（样板保留）：东西绿化带各 7 棵错位，绿化带顶面 y=0.24
+	var plaza_spots: Array[Vector3] = []
+	for z in range(24, 97, 12):
+		plaza_spots.append(Vector3(-70.5, 0.24, z))
+		plaza_spots.append(Vector3(-21.5, 0.24, z + 6))
+	CampusVegetation.build(self, spots, plaza_spots)
 
 func _setup_cars() -> void:
 	# 停车场 4 辆 Kenney 轿车逐辆可驾驶（v0.1.2，不召唤）：每辆独立
@@ -356,6 +326,393 @@ func _setup_guard() -> void:
 		_guard.set_enabled(on)
 		_show_toast("门卫彩蛋" + ("开启：出校门小心门卫" if on else "关闭：可自由出校探索")))
 
+# ---------------------------------------------------------------- v0.2.1 主界面/生命周期/任务集成
+func _shot_mode() -> String:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--shot="):
+			return arg.trim_prefix("--shot=")
+	return ""
+
+## 主界面环绕镜头 + 主菜单 + 生命周期存档恢复 + 探索任务系统。
+## 启动默认停在主界面（场景树暂停，世界静止、环绕镜头与菜单 ALWAYS
+## 继续动，性能友好）；截图校验模式直接进游戏（菜单类截图除外），
+## 且不读会话存档，保证摆拍机位确定。
+func _setup_v021() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS # 暂停树时仍驱动环绕镜头/返回键
+	_panel.process_mode = Node.PROCESS_MODE_ALWAYS # 主界面/暂停时设置可开
+	_audio.process_mode = Node.PROCESS_MODE_ALWAYS # 菜单 UI 点击音；环境音由 suspend 控制
+	_menu_camera = Camera3D.new()
+	_menu_camera.name = "MenuCamera"
+	_menu_camera.fov = 55.0
+	_menu_camera.far = 800.0
+	add_child(_menu_camera)
+	_update_menu_camera(0.0)
+	_setup_lifecycle()
+	_setup_tasks()
+	_menu = MainMenu.new()
+	add_child(_menu)
+	_menu.setup("") # 空文案回退 project.godot 版本 + 按渲染器判变体
+	_menu.ui_clicked.connect(func() -> void: _audio.ui_click())
+	_menu.start_requested.connect(_enter_game)
+	_menu.resume_requested.connect(_resume_game)
+	_menu.return_to_menu_requested.connect(_return_to_menu)
+	_menu.settings_requested.connect(func() -> void: _panel.open_panel())
+	_menu.changelog_requested.connect(func() -> void: _panel.open_panel(true))
+	_setup_auto_quality()
+	_setup_multiplayer()
+	_sync_uniform_all()
+	var shot := _shot_mode()
+	if shot.is_empty():
+		_restore_session()
+		_show_main_menu()
+	elif shot in ["main_menu", "about"]:
+		_show_main_menu()
+	else:
+		_menu.hide_all()
+		_menu_mode = ""
+		_in_game = true
+		get_tree().paused = false
+		_set_game_ui_visible(true)
+		_restore_game_camera()
+
+## v0.3.0 G7 智能画质接线：只在用户手动选「自动」时工作（默认最高不变），
+## 档位变化回调 _apply_settings 重申阴影/NPC/树木/QualityEnv 后期。
+## 控制器默认 pausable：主界面/暂停树暂停时自动停采样，不算菜单帧时。
+func _setup_auto_quality() -> void:
+	_auto_quality = AutoQualityController.new()
+	_auto_quality.name = "AutoQuality"
+	add_child(_auto_quality)
+	_auto_quality.setup(_settings, func() -> void: _apply_settings())
+
+## v0.3.0 联机接线（服务器 godot.700370.xyz，协议见 docs/multiplayer-plan.md）：
+## 主界面/暂停「联机」开面板（创建/输码加入/公开列表/玩家列表/聊天在面板内），
+## 进房自动切进游戏；远程玩家由面板生成挂世界根（位置/朝向/动画/校服同步），
+## 断线重连提示由面板浮字+状态行承担，此处 toast 转发关键事件。单机不受影响：
+## 不进房时 report_local_state 内部忽略、无网络请求（打开面板才拉房间列表）。
+func _setup_multiplayer() -> void:
+	_multiplayer = MultiplayerPanel.new()
+	add_child(_multiplayer)
+	_multiplayer.set_remote_parent(self)
+	_multiplayer.set_local_player(_player)
+	_menu.multiplayer_requested.connect(func() -> void: _multiplayer.show_panel())
+	_multiplayer.ui_clicked.connect(func() -> void: _audio.ui_click())
+	_multiplayer.room_entered.connect(_on_multiplayer_room_entered)
+	_multiplayer.room_left.connect(func() -> void: _show_toast("已离开联机房间"))
+	_multiplayer.player_joined.connect(func(info: Dictionary) -> void:
+		_show_toast(str(info.get("name", "同学")) + " 加入了房间"))
+	_multiplayer.reconnecting.connect(func(attempt: int, _delay: float) -> void:
+		if attempt == 1:
+			_show_toast("联机连接中断，正在重连…"))
+	_multiplayer.multiplayer_error.connect(func(msg: String) -> void: _show_toast(msg))
+
+func _on_multiplayer_room_entered(code: String, _self_id: String) -> void:
+	_multiplayer.hide_panel() # 收面板不断开，游戏内小条显示房间码/人数
+	if _menu_mode != "":
+		_menu.hide_all()
+		_enter_game()
+	_show_toast("已进入联机房间 " + code + "，把房间码发给同学一起逛校园")
+	_report_multiplayer_state() # 立即上报出生位置，对方马上能看到
+
+## 每帧组装本地状态上报（面板内部 10Hz 限频；不在房间自动忽略）。
+## 驾驶时报载具位置/朝向+坐姿动画，远程端见坐姿（载具本体暂不同步，已知限制）。
+func _report_multiplayer_state() -> void:
+	if _multiplayer == null or not _multiplayer.is_in_room():
+		return
+	var kind := _driving_kind()
+	var pos := _player.global_position
+	var speed := Vector2(_player.velocity.x, _player.velocity.z).length()
+	var veh_yaw := 0.0
+	var veh := ""
+	if not kind.is_empty():
+		var vehicle: CharacterBody3D = _bike if kind == "bike" \
+			else (_heli if kind == "heli" else _active_car())
+		if vehicle != null:
+			pos = vehicle.global_position
+			speed = Vector2(vehicle.velocity.x, vehicle.velocity.z).length()
+			veh_yaw = vehicle.rotation.y
+		veh = {"bike": "ebike", "car": "car", "heli": "heli"}.get(kind, "")
+	if speed > 0.35 and kind.is_empty():
+		_last_report_yaw = atan2(_player.velocity.x, _player.velocity.z)
+	var anim := "idle"
+	if _player.flying or not _player.is_on_floor():
+		anim = "fly"
+	elif speed > 6.2:
+		anim = "sprint"
+	elif speed > 2.4:
+		anim = "run"
+	elif speed > 0.35:
+		anim = "walk"
+	_multiplayer.report_local_state({
+		"pos": pos, "yaw": _last_report_yaw, "anim": anim,
+		"speed": speed, "veh": veh, "veh_yaw": veh_yaw,
+		"flying": _player.flying,
+	})
+
+func _update_menu_camera(delta: float) -> void:
+	_menu_angle += delta * 0.035 # 约 3 分钟一圈，缓慢环绕
+	var center := Vector3(-46, 9, 34) # 中央广场/主楼
+	_menu_camera.global_position = center + Vector3(
+			sin(_menu_angle) * 96.0, 34.0, cos(_menu_angle) * 96.0)
+	_menu_camera.look_at(center, Vector3.UP)
+
+func _set_game_ui_visible(on: bool) -> void:
+	if _hud != null:
+		_hud.visible = on
+	if _minimap != null:
+		_minimap.set_enabled(on)
+	if _side_layer != null:
+		_side_layer.visible = on
+	if _bike_layer != null:
+		_bike_layer.visible = on
+	if _map != null:
+		_map.visible = on
+	if _perf != null:
+		_perf.visible = on and _settings.perf_overlay
+	var settings_btn := _panel.get_node_or_null("SettingsButton") as Button
+	if settings_btn != null:
+		settings_btn.visible = on
+
+func _show_main_menu() -> void:
+	_menu_mode = "menu"
+	_in_game = false
+	_menu.show_menu()
+	_set_game_ui_visible(false)
+	_menu_camera.make_current()
+	_audio.suspend_for_background()
+	get_tree().paused = true
+
+func _enter_game() -> void:
+	_menu_mode = ""
+	_in_game = true
+	get_tree().paused = false
+	_set_game_ui_visible(true)
+	_restore_game_camera()
+	_audio.resume_from_background()
+	_refresh_vehicle_ui()
+	if not _restore_hint.is_empty():
+		_show_toast(_restore_hint)
+		_restore_hint = ""
+
+func _open_pause() -> void:
+	if not _in_game or _menu_mode == "pause":
+		return
+	_map.close_map()
+	_panel.close_panel()
+	if _task_panel != null:
+		_task_panel.hide_panel()
+	_menu_mode = "pause"
+	_menu.show_pause()
+	_audio.suspend_for_background()
+	get_tree().paused = true
+
+func _resume_game() -> void:
+	_menu_mode = ""
+	get_tree().paused = false
+	_audio.resume_from_background()
+	_restore_game_camera()
+
+func _return_to_menu() -> void:
+	if _lifecycle != null:
+		_lifecycle.save_now("return_to_menu")
+	_show_main_menu() # MainMenu 已先 show_menu，此处统一镜头/UI/暂停状态
+
+## 回到游戏相机：驾驶中用载具相机（私有字段鸭子取），否则玩家相机。
+func _restore_game_camera() -> void:
+	var kind := _driving_kind()
+	var vehicle: Node = null
+	match kind:
+		"bike":
+			vehicle = _bike
+		"car":
+			vehicle = _active_car()
+		"heli":
+			vehicle = _heli
+	if vehicle != null:
+		var cam := vehicle.get("_camera") as Camera3D
+		if cam != null:
+			cam.make_current()
+			return
+	_player.camera.make_current()
+
+func _sync_uniform_all() -> void:
+	_player.set_uniform(_uniform)
+	_bike.set_uniform(_uniform)
+	for car in _cars:
+		car.set_uniform(_uniform)
+	_heli.set_uniform(_uniform)
+
+# ---- 生命周期：切后台存档/暂停音频物理，回前台重申相机/帧率/环境 ----
+func _setup_lifecycle() -> void:
+	_lifecycle = LifecycleManager.new()
+	_lifecycle.name = "Lifecycle"
+	add_child(_lifecycle)
+	_lifecycle.set_audio_manager(_audio)
+	_lifecycle.state_provider = _collect_session_state
+	_lifecycle.render_refresher = func(_reason: String) -> void:
+		_apply_settings()
+		if _menu_mode == "menu":
+			_menu_camera.make_current()
+	_lifecycle.camera_provider = func() -> Camera3D:
+		if _menu_mode == "menu":
+			return _menu_camera
+		var kind := _driving_kind()
+		var vehicle: Node = _bike if kind == "bike" else \
+				(_active_car() if kind == "car" else (_heli if kind == "heli" else null))
+		if vehicle != null:
+			var cam := vehicle.get("_camera") as Camera3D
+			if cam != null:
+				return cam
+		return _player.camera
+	_lifecycle.resumed.connect(func(_reason: String, _sec: float) -> void:
+		# 回前台生命周期会解音频；仍停在主界面/暂停时重新冻结环境音
+		if _menu_mode != "":
+			_audio.suspend_for_background())
+
+func _collect_session_state() -> Dictionary:
+	var kind := _driving_kind()
+	var vehicle_pos := Vector3.ZERO
+	var vehicle_yaw := 0.0
+	var car_index := -1
+	match kind:
+		"bike":
+			vehicle_pos = _bike.global_position
+			vehicle_yaw = rad_to_deg(_bike.rotation.y)
+		"car":
+			var car := _active_car()
+			vehicle_pos = car.global_position
+			vehicle_yaw = rad_to_deg(car.rotation.y)
+			car_index = _cars.find(car)
+		"heli":
+			vehicle_pos = _heli.global_position
+			vehicle_yaw = rad_to_deg(_heli.rotation.y)
+	return {
+		"player_pos": _effective_pos(), # 驾驶中为载具坐标
+		"player_yaw_deg": _player.yaw_deg(),
+		"third_person": _third_person,
+		"uniform": _uniform,
+		"weather": _weather.current,
+		"hour": _hour,
+		"time_auto": _time_auto,
+		"flying": _player.flying,
+		"driving_kind": kind,
+		"vehicle_pos": vehicle_pos,
+		"vehicle_yaw_deg": vehicle_yaw,
+		"car_index": car_index,
+	}
+
+## 进程重启/正常重进恢复上次位置；驾驶/飞行落回地面不自动上车。
+func _restore_session() -> void:
+	var result := _lifecycle.load_session_state()
+	if not bool(result.get("ok", false)):
+		var hint := str(result.get("hint", ""))
+		if not hint.is_empty():
+			_restore_hint = hint # 坏档/过期提示，开始游戏后 toast
+		return
+	var state: Dictionary = result["state"]
+	_third_person = bool(state.get("third_person", true))
+	_settings.third_person = _third_person
+	_uniform = clampi(int(state.get("uniform", 0)), 0, 1)
+	_sync_uniform_all()
+	_apply_view()
+	var weather_name := str(state.get("weather", "sunny"))
+	_settings.weather = weather_name
+	_settings.save_settings()
+	_weather.set_weather(weather_name)
+	_panel.bind(_settings)
+	_hour = clampf(float(state.get("hour", 10.0)), 0.0, 24.0)
+	_time_auto = bool(state.get("time_auto", false))
+	_apply_time()
+	_update_time_button()
+	var pos: Vector3 = state.get("player_pos", _spawn_pos)
+	var kind := str(state.get("driving_kind", ""))
+	if kind != "" or bool(state.get("flying", false)):
+		pos.y = 0.4 # 空中/驾驶存档落回地面，避免坠落
+	_player.teleport(pos, float(state.get("player_yaw_deg", 0.0)))
+	var vehicle_pos: Vector3 = state.get("vehicle_pos", pos)
+	vehicle_pos.y = 0.0
+	var vehicle_yaw := deg_to_rad(float(state.get("vehicle_yaw_deg", 0.0)))
+	match kind:
+		"bike":
+			_bike.spawn_beside(_player) # 电车在身旁，点驾驶重新上车
+		"car":
+			var idx := clampi(int(state.get("car_index", 0)), 0, _cars.size() - 1)
+			var car: CharacterBody3D = _cars[idx]
+			car.global_position = vehicle_pos
+			car.rotation.y = vehicle_yaw
+			car.velocity = Vector3.ZERO
+			car.reset_physics_interpolation()
+			_player.teleport(vehicle_pos + Vector3(3.0, 0.4, 0.0),
+					float(state.get("player_yaw_deg", 0.0)))
+		"heli":
+			_heli.global_position = vehicle_pos
+			_heli.rotation.y = vehicle_yaw
+			_heli.velocity = Vector3.ZERO
+			_heli.reset_physics_interpolation()
+			_player.teleport(vehicle_pos + Vector3(4.0, 0.4, 0.0),
+					float(state.get("player_yaw_deg", 0.0)))
+	_refresh_vehicle_ui()
+	_restore_hint = str(result.get("hint", ""))
+	_lifecycle.mark_session_restored(result)
+
+# ---- 探索任务系统 ----
+func _setup_tasks() -> void:
+	_tasks = TaskSystem.new()
+	_tasks.name = "TaskSystem"
+	add_child(_tasks)
+	_tasks.setup({
+		"player_pos_provider": func() -> Vector3: return _effective_pos(),
+		"weather_provider": func() -> String: return _weather.current,
+		"hour_provider": func() -> float: return _hour,
+		"cat_positions_provider": func() -> Array: return _cat_positions(),
+		"checkin_provider": func() -> Dictionary:
+			return {"count": _checkin_count(), "total": CHECKIN_POINTS.size()},
+	})
+	_tasks.nav_requested.connect(func(pos: Vector3, target_name: String) -> void:
+		_nav_target = pos
+		_nav_name = target_name
+		_nav_from_task = true
+		_show_toast("任务导航「%s」，跟随箭头" % target_name))
+	_tasks.nav_cleared.connect(func() -> void:
+		if _nav_from_task:
+			_nav_target = Vector3.INF
+			_nav_from_task = false)
+	_tasks.toast_requested.connect(_show_toast)
+	_tasks.task_completed.connect(func(task: Dictionary) -> void:
+		_audio.checkin()
+		_show_toast("任务完成「%s」+%d 分（共 %d 分 · %s）" % [
+			str(task.get("title", "")), int(task.get("reward", 0)),
+			_tasks.points, _tasks.current_title()]))
+	_tasks.checkin_link_requested.connect(func(checkin_name: String) -> void:
+		if not _checkins.get(checkin_name, false):
+			_checkins[checkin_name] = true
+			_save_checkins())
+	_task_panel = TaskPanel.new()
+	add_child(_task_panel)
+	_task_panel.setup(_tasks)
+	_task_panel.ui_clicked.connect(func() -> void: _audio.ui_click())
+	# 持久化导航任务恢复箭头
+	var nav := _tasks.get_nav_target()
+	if not nav.is_empty():
+		_nav_target = nav["pos"]
+		_nav_name = str(nav["name"])
+		_nav_from_task = true
+
+## 猫位置：NPC 内部 AnimalManager 节点（NPCAnimalsWeather）鸭子读取，
+## 只取可见猫；管理器未生成时返回空（找猫任务导航先指活动区）。
+func _cat_positions() -> Array:
+	var out: Array = []
+	var manager := get_node_or_null("NPCAnimalsWeather")
+	if manager == null:
+		return out
+	var animals: Variant = manager.get("_animals")
+	if animals is Array:
+		for a in animals:
+			if a is Dictionary and str(a.get("kind", "")) == "cat":
+				var node := a.get("node") as Node3D
+				if node != null and node.visible:
+					out.append(node.global_position)
+	return out
+
 # ---------------------------------------------------------------- UI
 func _setup_ui() -> void:
 	_hud = HUD.new()
@@ -401,12 +758,19 @@ func _setup_ui() -> void:
 	add_child(_map)
 	_map.bind_player(_player)
 	# CR-05 模态互斥:开地图关设置,开设置关地图,不再叠层
-	_map.opened.connect(func() -> void: _panel.close_panel())
-	_panel.opened.connect(func() -> void: _map.close_map())
+	_map.opened.connect(func() -> void:
+		_panel.close_panel()
+		if _task_panel != null:
+			_task_panel.hide_panel())
+	_panel.opened.connect(func() -> void:
+		_map.close_map()
+		if _task_panel != null:
+			_task_panel.hide_panel())
 	_map.teleport_requested.connect(_on_teleport)
 	_map.navigate_requested.connect(func(n: String, pos: Vector3) -> void:
 		_nav_name = n
 		_nav_target = pos
+		_nav_from_task = false
 		_show_toast("导航到「%s」，跟随箭头" % n))
 	_minimap = Minimap.new()
 	add_child(_minimap)
@@ -417,6 +781,7 @@ func _setup_ui() -> void:
 
 func _setup_update_checker() -> void:
 	_update_checker = UpdateChecker.new()
+	_update_checker.process_mode = Node.PROCESS_MODE_ALWAYS # 主界面暂停树时仍可检测/下载更新
 	add_child(_update_checker)
 	# 启动自动检查（无网静默）；截图校验模式不联网
 	var shot := false
@@ -463,6 +828,7 @@ func _bike_button(text: String, right: float, bottom: float) -> Button:
 func _setup_bike_buttons() -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 11
+	_bike_layer = layer
 	add_child(layer)
 	_btn_spawn = _bike_button("电车", -124, -316)
 	_btn_spawn.pressed.connect(func() -> void:
@@ -622,6 +988,8 @@ func _reset_to_spawn() -> void:
 	if _guard != null:
 		_guard.notify_teleport() # 复位不误触发彩蛋，追赶中复位取消追赶
 	_nav_target = Vector3.INF
+	_nav_from_task = false
+	_restore_task_nav()
 	_refresh_vehicle_ui()
 	_show_toast("已复位到出生点")
 
@@ -639,33 +1007,44 @@ func _effective_pos() -> Vector3:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key := (event as InputEventKey).physical_keycode
+		if _menu_mode != "":
+			return # 主界面/暂停时 V/H 不生效（Esc 由 MainMenu 处理）
 		if key == KEY_V:
 			_toggle_view()
 		elif key == KEY_H:
 			_honk()
+		elif key == KEY_ESCAPE and _in_game and not _panel.is_open() \
+				and not _map.is_open() and not _task_panel.is_open() \
+				and not _update_checker.is_dialog_open():
+			_open_pause()
+			get_viewport().set_input_as_handled()
 
-## CR-06 安卓返回键(project.godot quit_on_go_back=false):依次关地图/设置/对话,都关才退出
+## CR-06 安卓返回键(project.godot quit_on_go_back=false)。
+## 切后台/回前台由 LifecycleManager 统一处理（存档/暂停/相机与帧率重申），
+## 此处只分发返回键：更新弹窗→任务→地图→设置→对话→菜单内部→
+## 游戏中调暂停→主界面退出（先标记干净退出，下次恢复不误报被杀）。
 func _notification(what: int) -> void:
-	# 切后台/锁屏后安卓可能把刷新率降回 60Hz，恢复前台重申帧率档
-	if what == NOTIFICATION_APPLICATION_RESUMED \
-			or what == NOTIFICATION_APPLICATION_FOCUS_IN:
-		if _settings != null:
-			_settings.apply(get_viewport())
-			if _quality_env != null: # settings.apply 恒关 FXAA，恢复前台后重申高画质后期
-				_quality_env.apply_quality(_settings.quality_mode,
-					_settings.shadow_level, _settings.aa_mode, get_viewport())
-		return
 	if what != NOTIFICATION_WM_GO_BACK_REQUEST:
 		return
-	if _update_checker != null and _update_checker.is_dialog_open():
+	if _multiplayer != null and _multiplayer.handle_back():
+		pass # 联机面板打开时先收面板（不断开房间）
+	elif _update_checker != null and _update_checker.is_dialog_open():
 		_update_checker.close_dialog()
+	elif _task_panel != null and _task_panel.is_open():
+		_task_panel.handle_back()
 	elif _map != null and _map.is_open():
 		_map.close_map()
 	elif _panel != null and _panel.is_open():
 		_panel.close_panel()
 	elif _talking != null:
 		_end_talk()
+	elif _menu != null and _menu.handle_back():
+		pass # 关于页退回 / 暂停继续游戏（resume 信号已恢复状态）
+	elif _in_game:
+		_open_pause()
 	else:
+		if _lifecycle != null:
+			_lifecycle.prepare_clean_shutdown()
 		get_tree().quit()
 
 # ---------------------------------------------------------------- 设置应用
@@ -683,21 +1062,31 @@ func _apply_settings() -> void:
 		_npcs[i].set_active(i < show) # CR-34 隐藏停动画,不只关脚本
 	if _talking != null and not _talking.visible:
 		_end_talk() # CR-29 对话中降画质隐藏该 NPC 立即结束对话
-	if _trees != null and _tree_total > 0:
-		_trees.multimesh.visible_instance_count = int(round(_tree_total * _settings.tree_density()))
+	# G4 植被：密度均匀抽稀（广场树位优先保留）+ 阴影分级（远景树恒不投）
+	CampusVegetation.set_density(_settings.tree_density())
+	CampusVegetation.set_shadow_level(_settings.shadow_level)
 	_weather.set_quality(clampi(_settings.shadow_level, 0, 2))
-	# 高画质后期随画质档联动（高全开/中减项/低关后期）；必须在
+	# 高画质后期随实际档联动（自动档传 effective_tier 动态档，非 quality_mode=3）；必须在
 	# _settings.apply() 之后：settings 按 Compatibility 假设恒关 FXAA，
 	# 此处 mobile 高档重新打开。帧率五档/自定义逐项不受影响。
-	_quality_env.apply_quality(_settings.quality_mode, _settings.shadow_level,
+	_quality_env.apply_quality(_settings.effective_tier(), _settings.shadow_level,
 		_settings.aa_mode, get_viewport())
 
 # ---------------------------------------------------------------- 每帧
 func _process(delta: float) -> void:
 	if _bike == null or _player == null:
 		return
+	if get_tree().paused:
+		# 主界面暂停树时只转环绕镜头；后台暂停/暂停菜单不跑游戏逻辑
+		if _menu_mode == "menu":
+			_update_menu_camera(delta)
+		_report_multiplayer_state() # 在房时菜单/暂停也上报静止位置（心跳在客户端内）
+		return
 	# CR-05 模态打开时 HUD/玩家键盘/电车键盘全禁用(触屏+键盘双路隔离)
 	var modal_open: bool = _panel.is_open() or _map.is_open() \
+		or (_task_panel != null and _task_panel.is_open()) \
+		or (_multiplayer != null and (_multiplayer.is_open() or _multiplayer.is_typing())) \
+		or _menu_mode != "" \
 		or (_update_checker != null and _update_checker.is_dialog_open())
 	# 门卫抓回黑屏期冻结全部输入（彩蛋流程约 4 秒自完成）
 	var guard_freeze: bool = _guard != null and _guard.is_freezing()
@@ -723,9 +1112,14 @@ func _process(delta: float) -> void:
 			_hud.set_vehicle_status("汽车 %.0f km/h" % _active_car().speed_kmh())
 		"bike":
 			_hud.set_vehicle_status("电车 %.0f km/h" % _bike.speed_kmh())
+	if _nav_from_task and _tasks != null:
+		var nav := _tasks.get_nav_target() # 找猫导航目标随猫移动
+		if not nav.is_empty():
+			_nav_target = nav["pos"]
 	_update_audio(delta, kind)
 	_update_talk()
 	_update_extras(delta)
+	_report_multiplayer_state() # 联机 10Hz 限频在面板内，单机零开销
 	_loc_timer += delta
 	if _loc_timer > 0.4:
 		_loc_timer = 0.0
@@ -805,6 +1199,34 @@ func _maybe_screenshot() -> void:
 	if not mode.begins_with("guard") and _guard != null:
 		_guard.set_enabled(false) # 校验截图（如 overview 校外飞行）不触发彩蛋
 	match mode:
+		"main_menu":
+			pass # _setup_v021 已进主界面环绕镜头
+		"about":
+			_menu.show_about()
+		"pause_menu":
+			_player.teleport(Vector3(-46, 0.4, 92), 0)
+			_open_pause()
+		"task_panel":
+			_player.teleport(Vector3(-46, 0.4, 92), 0)
+			_task_panel.show_panel()
+		"settings_diagnostics":
+			_panel.open_panel(false, true)
+		"driver_bike":
+			# 电驴第三人称驾驶（真实比例骑手手握车把）
+			_player.teleport(Vector3(-46, 0.4, 72), 0)
+			_bike.spawn_beside(_player)
+			await get_tree().create_timer(0.4, true).timeout
+			_player.teleport(_bike.global_position + Vector3(1.6, 0.2, 0), 0)
+			_bike.start_driving(_player)
+			_refresh_vehicle_ui()
+		"driver_car":
+			_player.teleport(Vector3(-55.5, 0.4, -44), 0)
+			_cars[1].start_driving(_player)
+			_refresh_vehicle_ui()
+		"driver_heli":
+			_player.teleport(Vector3(124, 0.4, 47), 90)
+			_heli.start_driving(_player)
+			_refresh_vehicle_ui()
 		"interior":
 			# 教学楼1走廊内朝东看教室
 			_player.teleport(Vector3(8, 0.4, 106), 90)
@@ -845,7 +1267,7 @@ func _maybe_screenshot() -> void:
 			_third_person = false
 			_player.teleport(Vector3(-46, 0.4, 72), 0)
 			_bike.spawn_beside(_player)
-			await get_tree().create_timer(0.4).timeout
+			await get_tree().create_timer(0.4, true).timeout
 			_player.teleport(_bike.global_position + Vector3(1.6, 0.2, 0), 0)
 			_bike.start_driving(_player)
 			_refresh_vehicle_ui()
@@ -872,13 +1294,41 @@ func _maybe_screenshot() -> void:
 		"guard", "guard_bike", "guard_car", "guard_air", "guard_text":
 			# v0.2.0 门卫彩蛋摆拍：追赶帧（步行/电车/汽车/飞行地面追）与大字帧
 			_guard.stage_screenshot(mode)
+		"semi_main", "semi_road", "semi_teaching", "semi_tree", "semi_playground", "semi_character", "semi_day", "semi_night":
+			# v0.3.0 半写实 8 机位升级后对比（与 G0 基线 docs/semi_baseline_*.png
+			# 同参数：标准版/默认高档/1280x720/晴/正午12:00 夜21.5/UI隐藏/第三人称；
+			# 机位表见 docs/semi-realistic-audit.md §5，产出 docs/semi_after_*.png）
+			_hour = 21.5 if mode == "semi_night" else 12.0
+			_apply_time()
+			_weather.set_weather("sunny")
+			match mode:
+				"semi_main", "semi_character", "semi_night":
+					_player.teleport(Vector3(-46, 0.4, 92), 0)
+				"semi_road":
+					_player.teleport(Vector3(-82, 0.4, 125), 0)
+				"semi_teaching":
+					_player.teleport(Vector3(33, 0.4, 140), 0)
+				"semi_tree":
+					_player.teleport(Vector3(-68, 0.4, 94), -32)
+				"semi_playground":
+					_player.teleport(Vector3(82, 0.4, 47), 90)
+				"semi_day":
+					_player.teleport(Vector3(-46, 16, 152), 0)
+					_player.toggle_fly(true)
+			if mode == "semi_character":
+				_player.set_spring_length(2.1) # 基线人物近景臂长 2.1m
+			if mode == "semi_night":
+				_quality_env.refresh_probes()
+			for c in get_children():
+				if c is CanvasLayer:
+					(c as CanvasLayer).visible = false # 基线同口径 UI 隐藏
 		"hq_night":
 			# 与 hq_plaza 同机位夜景（路灯 Glow/窗户亮灯，不开手电）
 			_hour = 21.5
 			_apply_time()
 			_quality_env.refresh_probes()
 			_player.teleport(Vector3(-46, 0.4, 92), 0)
-	await get_tree().create_timer(1.6).timeout
+	await get_tree().create_timer(1.6, true).timeout # process_always：主界面暂停树也能截图
 	if mode.begins_with("fp_"):
 		# 截图前注入速度/转角，让仪表/方向盘/操纵杆处于工作状态
 		match mode:
@@ -962,6 +1412,7 @@ func _side_button(text: String, y: float) -> Button:
 func _setup_side_buttons() -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 11
+	_side_layer = layer
 	add_child(layer)
 	# CR-07 左侧纵列上移压缩(252起步距52,末钮底456<摇杆顶464,720高不压摇杆):
 	# 时间/手电/拍照/视角;校服移右上地图钮下方,彻底避开摇杆
@@ -989,6 +1440,29 @@ func _setup_side_buttons() -> void:
 	b_uniform.offset_bottom = 176
 	b_uniform.pressed.connect(_toggle_uniform)
 	layer.add_child(b_uniform)
+	# v0.2.1 右上纵列续：暂停菜单 / 探索任务面板（校服钮下方）
+	var b_pause := _side_button("暂停", 184)
+	b_pause.anchor_left = 1.0
+	b_pause.anchor_right = 1.0
+	b_pause.offset_left = -104
+	b_pause.offset_right = -16
+	b_pause.offset_top = 184
+	b_pause.offset_bottom = 232
+	b_pause.pressed.connect(_open_pause)
+	layer.add_child(b_pause)
+	var b_task := _side_button("任务", 240)
+	b_task.anchor_left = 1.0
+	b_task.anchor_right = 1.0
+	b_task.offset_left = -104
+	b_task.offset_right = -16
+	b_task.offset_top = 240
+	b_task.offset_bottom = 288
+	b_task.pressed.connect(func() -> void:
+		if _task_panel != null:
+			_panel.close_panel()
+			_map.close_map()
+			_task_panel.show_panel())
+	layer.add_child(b_task)
 	# 导航距离 + 打卡提示
 	_nav_label = Label.new()
 	_nav_label.add_theme_font_override("font", WB.system_font())
@@ -1068,8 +1542,7 @@ func _apply_time() -> void:
 	var night: float = _weather.time_sky_dark
 	_sky_mat.sky_energy_multiplier = lerpf(1.0, 0.12, night)
 	_sky_mat.ground_energy_multiplier = lerpf(1.0, 0.15, night)
-	if _lamp_mat != null:
-		_lamp_mat.emission_energy_multiplier = night * 2.4
+	# 路灯发光由 weather.gd 路灯系统统一驱动（旧 _lamp_mat 从未赋值，v0.3.0 清死代码）
 	if _glass_mat != null:
 		_glass_mat.emission_enabled = night > 0.45
 		_glass_mat.emission = Color(1.0, 0.82, 0.5)
@@ -1086,12 +1559,13 @@ func _toggle_view() -> void:
 
 func _apply_view() -> void:
 	_player.set_third_person(_third_person)
+	if _multiplayer != null:
+		_multiplayer.set_self_nameplate_visible(_third_person) # 第一人称藏自己名牌
 	_apply_vehicle_view() # 驾驶中同步载具，下车恢复当前人称
 
 func _toggle_uniform() -> void:
 	_uniform = 1 - _uniform
-	_player.set_uniform(_uniform)
-	_bike.set_uniform(_uniform) # 骑手同套校服
+	_sync_uniform_all() # 主角+电驴/汽车/直升机驾驶员同套校服
 	_show_toast("校服：" + ("红白" if _uniform == 0 else "蓝黑") + "（切第三人称可见）")
 
 func _take_photo() -> void:
@@ -1110,6 +1584,8 @@ func _take_photo() -> void:
 	var filename := "campus_%d.png" % int(Time.get_unix_time_from_system())
 	if _save_photo_to_gallery(img, filename):
 		_show_toast("照片已存入相册（Pictures/曹县校园探索）")
+		if _tasks != null:
+			_tasks.notify_photo_taken(_effective_pos(), _cat_positions())
 		return
 	DirAccess.make_dir_recursive_absolute("user://photos")
 	var path := "user://photos/" + filename
@@ -1117,6 +1593,8 @@ func _take_photo() -> void:
 	if err == OK:
 		_show_toast("照片已保存到 " + path
 				+ ("（相册写入失败）" if OS.has_feature("android") else ""))
+		if _tasks != null:
+			_tasks.notify_photo_taken(_effective_pos(), _cat_positions())
 	else:
 		_show_toast("拍照失败")
 
@@ -1178,7 +1656,19 @@ func _on_teleport(target_name: String, pos: Vector3, yaw_deg: float) -> void:
 	if _guard != null:
 		_guard.notify_teleport() # 地图传送不误触发彩蛋，追赶中传送取消追赶
 	_nav_target = Vector3.INF
+	_nav_from_task = false
+	_restore_task_nav()
 	_show_toast("已传送到「%s」" % target_name)
+
+## 传送/复位清掉普通导航后，若有任务导航则恢复箭头指引。
+func _restore_task_nav() -> void:
+	if _tasks == null:
+		return
+	var nav := _tasks.get_nav_target()
+	if not nav.is_empty():
+		_nav_target = nav["pos"]
+		_nav_name = str(nav["name"])
+		_nav_from_task = true
 
 func _load_checkins() -> void:
 	var cfg := ConfigFile.new()
@@ -1225,10 +1715,15 @@ func _update_extras(delta: float) -> void:
 			_nav_arrow.rotation.y = atan2(dir.x, dir.z) + PI
 		_nav_label.text = "导航「%s」 %.0fm" % [_nav_name, dist]
 		if dist < 4.0:
+			var arrived_name := _nav_name
 			_nav_target = Vector3.INF
 			_nav_arrow.visible = false
 			_nav_label.text = ""
-			_show_toast("已到达「%s」" % _nav_name)
+			if _nav_from_task and _tasks != null:
+				_nav_from_task = false
+				_tasks.clear_nav() # 任务完成 toast 由 task_completed 发
+			else:
+				_show_toast("已到达「%s」" % arrived_name)
 	else:
 		_nav_arrow.visible = false
 	# 打卡检测(CR-09 驾驶坐标/CR-30 每点半径+高度判定,飞行/屋顶路过不打卡)
@@ -1241,6 +1736,8 @@ func _update_extras(delta: float) -> void:
 			_save_checkins()
 			_audio.checkin()
 			_show_toast("打卡成功「%s」 %d/%d" % [nm, _checkin_count(), CHECKIN_POINTS.size()])
+			if _tasks != null:
+				_tasks.notify_checkin(nm) # 同名到达任务直接完成（奖励 toast 覆盖）
 
 func _setup_talkable() -> void:
 	var text := FileAccess.get_file_as_string("res://data/dialogue.json")

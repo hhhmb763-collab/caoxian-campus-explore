@@ -361,3 +361,22 @@
 ### 构建阻断（v0.2.0 首构建实测）
 
 - **CR-86 PBR 贴图 VRAM 压缩导入挂起**：v0.2.0 新增 9 张 PBR 贴图 `.import` 为 `compress/mode=2`（VRAM 压缩，ETC2/ASTC+S3TC 双格式），CI headless `--import` 在 `asphalt_detail.png`（47%）挂起至 job 60 分钟超时被取消（run 51109389375/51109379906，用户批准取消）；本地 Godot 4.4.1 全量 import 180 秒亦未完成且 CPU 近乎空转。根因是 VRAM 纹理编码在 headless 导入路径挂起/极慢，非缓存失效（导入缓存 restore-key 正常命中）。修复见 code-review-fixed.md CR-86。
+
+## v0.2.1 反馈与新增（CR-87~CR-93，2026-12-23）
+
+- **CR-87 载具驾驶人物 Q 版残留**：电驴骑手仍加载 Kenney Q 版模型（大盒书包/大帽），汽车/直升机第三人称无可见驾驶员。修复见 code-review-fixed。
+- **CR-88 无游戏主界面**：启动直进游戏，无暂停/返回主界面。新增主界面+暂停菜单。
+- **CR-89 切后台黑屏/进程被杀**：回前台只重申帧率环境，缺相机重申/存档/音频暂停；被杀后位置丢失。新增 LifecycleManager。
+- **CR-90 无兼容性诊断**：用户无法自查变体/渲染器/GPU 与推荐档位。设置页新增诊断。
+- **CR-91 无探索任务系统**：新增随机任务池/面板/奖励/导航/持久化。
+- **CR-92 更新下载单线程无断点**：单 HTTPRequest 串行换源、取消删半包。升级 Range 多线程分片+断点续传+回退。
+- **CR-93 脚陷地与画质自动迁移**：地面视觉薄板顶面高出碰撞面 0.06~0.30m 且无碰撞（道路 0.14m），鞋底陷进视觉面（模型校准本身 ±1cm 无误）；v0.1.x 老存档 quality_mode=3 自动被原样读回，默认最高未迁移。修复见 code-review-fixed。
+
+## v0.3.0 集成审查（CR-94~CR-99，2026-12-23）
+
+- **CR-94 自动画质未接线**：AutoQualityController 已实现但 main 未挂载，QualityEnv 传 quality_mode=3 与动态档脱节。修复见 code-review-fixed。
+- **CR-95 联机未集成**：服务器已部署、客户端模块完成，但主界面无入口、main 无状态上报/远程玩家挂载/模态与返回键互斥。修复见 code-review-fixed。
+- **CR-96 G4 路缘脚底偏移未登记**：queue_curb_run 路缘顶面 0.28~0.36 无碰撞且未入地面偏移注册表，踩上陷脚。修复见 code-review-fixed。
+- **CR-97 草地斑块压跑道**：操场侧条草地区 x±38.5 落在分道线上、两端区四角越出内场胶囊。修复见 code-review-fixed。
+- **CR-98 main 死代码 `_lamp_mat`**：声明后从未赋值，夜间分支恒空转（路灯由 weather 系统驱动）。删除。
+- **CR-99 人物/瓷砖贴图无 mipmap**：8 张人物贴图与 wall_tile 2 张 `mipmaps/generate=false` 远景闪烁；无损导入开 mipmap 不走 CR-86 的 ETC2 编码路径。修复见 code-review-fixed。

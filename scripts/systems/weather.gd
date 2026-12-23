@@ -4,8 +4,13 @@ extends Node3D
 ## 接口：setup(sun, env, sky_material) 后 set_weather("sunny"/"cloudy"/"rain"/"snow"/"storm")；
 ## set_target(player) 让雨雪粒子跟随玩家；set_quality(0/1/2) 缩放粒子数量。
 ## v0.2.0：set_quality_env(QualityEnv) 后每帧把插值后的日照/雾密度/雨雪量/
-## 夜色同步给高画质环境（雾大气透视/曝光/饱和/Glow/探针，标准版无-op），
-## 雨天湿感起步（覆盖层降粗糙度+探针反射增强；地面材质本体归 wb.gd 不在此改）。
+## 夜色同步给环境基线（曝光/饱和双变体同算，雾大气透视/Glow/探针仅 HQ）。
+## 半写实 G1+G6（2026-12-23）：天气参数表按半写实基线重定（晴天顶深蓝、
+## 地平线/雾色不再近白灰、防正午吹白）；_apply 叠加昼夜——雾色随夜色压暗
+## （旧版雾色恒定致夜空灰白）、黄昏太阳/地平线暖染、夜晚环境光下限+
+## 冷色补光（建筑不黑剪影）、天空能量夜值与 main._apply_time 协调；
+## 路灯阴雨雪白天自动亮（旧版只认夜色）、光晕/光斑降强防 HQ Glow 叠曝；
+## 实时灯池仍 6 Omni（全场约 1 方向+6 路灯+手电+载具灯，控灯数见 G6）。
 ## 默认大晴天，持久化在 GameSettings.weather。设置页与游戏内快捷按钮在 M3 集成。
 
 signal weather_changed(name: String)
@@ -13,13 +18,26 @@ signal weather_changed(name: String)
 const NAMES := {"sunny": "大晴天", "cloudy": "多云", "rain": "雨天", "snow": "下雪", "storm": "打雷"}
 # 每档参数：[日照强度, 日照颜色, 环境光强度, 雾密度, 雾颜色, 天顶色, 地平线色, 雨量(雨1.0/雷雨1.4), 雪量0-1, 地面覆盖色, 地面覆盖alpha]
 # 雨粒子 amount 按雷雨峰值 1.4 定额，amount_ratio=雨量/1.4×密度，保证雷雨>雨天
+# G1 参数表（双变体同值）：晴太阳 0.92+环境光 0.34+曝光 0.86 三者合力
+# 防广场/墙面正午吹白（地面/墙 albedo 明度归 G2/G3 组，此处不靠压曝光硬补）；
+# 晴天顶 (0.16,0.42,0.82) 深蓝、地平线 (0.55,0.72,0.90)/雾 (0.62,0.74,0.88)
+# 不再近白，配合 fog_sky_affect=0.55 天空不灰白；阴雨雪天顶/雾同步降明度。
 const PARAMS := {
-	"sunny": [1.0, Color(1, 0.97, 0.9), 0.4, 0.00012, Color(0.78, 0.86, 0.94), Color(0.25, 0.5, 0.9), Color(0.75, 0.85, 0.95), 0.0, 0.0, Color(1, 1, 1), 0.0],
-	"cloudy": [0.55, Color(0.9, 0.92, 0.95), 0.5, 0.0006, Color(0.7, 0.74, 0.8), Color(0.45, 0.55, 0.68), Color(0.72, 0.76, 0.82), 0.0, 0.0, Color(0.4, 0.42, 0.45), 0.08],
-	"rain": [0.35, Color(0.8, 0.85, 0.92), 0.45, 0.0022, Color(0.62, 0.68, 0.75), Color(0.35, 0.42, 0.52), Color(0.6, 0.66, 0.72), 1.0, 0.0, Color(0.16, 0.2, 0.26), 0.35],
-	"snow": [0.6, Color(0.95, 0.96, 1.0), 0.65, 0.0018, Color(0.85, 0.88, 0.92), Color(0.55, 0.65, 0.78), Color(0.85, 0.88, 0.92), 0.0, 1.0, Color(0.96, 0.97, 1.0), 0.75],
-	"storm": [0.28, Color(0.75, 0.8, 0.9), 0.4, 0.0028, Color(0.55, 0.6, 0.68), Color(0.28, 0.34, 0.45), Color(0.52, 0.58, 0.66), 1.4, 0.0, Color(0.13, 0.17, 0.23), 0.45],
+	"sunny": [0.92, Color(1, 0.96, 0.88), 0.34, 0.00012, Color(0.62, 0.74, 0.88), Color(0.16, 0.42, 0.82), Color(0.55, 0.72, 0.90), 0.0, 0.0, Color(1, 1, 1), 0.0],
+	"cloudy": [0.52, Color(0.92, 0.94, 0.97), 0.46, 0.0006, Color(0.64, 0.69, 0.76), Color(0.38, 0.49, 0.63), Color(0.66, 0.71, 0.78), 0.0, 0.0, Color(0.4, 0.42, 0.45), 0.08],
+	"rain": [0.33, Color(0.82, 0.87, 0.94), 0.42, 0.0022, Color(0.55, 0.61, 0.69), Color(0.29, 0.37, 0.48), Color(0.54, 0.60, 0.67), 1.0, 0.0, Color(0.16, 0.2, 0.26), 0.35],
+	"snow": [0.56, Color(0.95, 0.96, 1.0), 0.54, 0.0018, Color(0.78, 0.82, 0.88), Color(0.47, 0.58, 0.72), Color(0.78, 0.82, 0.88), 0.0, 1.0, Color(0.93, 0.95, 0.98), 0.72],
+	"storm": [0.26, Color(0.78, 0.83, 0.92), 0.38, 0.0028, Color(0.48, 0.53, 0.61), Color(0.23, 0.29, 0.40), Color(0.46, 0.52, 0.60), 1.4, 0.0, Color(0.13, 0.17, 0.23), 0.45],
 }
+# G6 昼夜叠加色（_apply 按 time_sky_dark 插值）：夜雾/夜天顶/夜地平线深蓝，
+# 环境光昼夜色（夜冷蓝补光防黑剪影），黄昏暖染色（太阳/地平线）。
+const NIGHT_FOG := Color(0.07, 0.09, 0.15)
+const NIGHT_SKY_TOP := Color(0.015, 0.03, 0.08)
+const NIGHT_HORIZON := Color(0.06, 0.09, 0.16)
+const AMBIENT_DAY := Color(0.62, 0.72, 0.88)
+const AMBIENT_NIGHT := Color(0.45, 0.55, 0.75)
+const DUSK_SUN := Color(1.0, 0.55, 0.30)
+const DUSK_HORIZON := Color(0.98, 0.62, 0.38)
 
 var current: String = "sunny"
 ## 昼夜系统注入的时间缩放（M3）：日照/环境光乘数与天空压暗，天气 _apply 时叠加
@@ -45,6 +63,7 @@ var _flash: float = 0.0
 var _next_strike: float = 4.0
 var _thunder: AudioStreamPlayer
 var _rng := RandomNumberGenerator.new()
+var _cur_sun_energy: float = 0.92 ## 插值后当前日照（路灯阴暗自动亮判定）
 
 func setup(sun: DirectionalLight3D, env: Environment, sky_mat: ProceduralSkyMaterial) -> void:
 	_sun = sun
@@ -154,22 +173,37 @@ func _process(delta: float) -> void:
 	if _flash > 0.0:
 		_flash = maxf(0.0, _flash - delta * 6.0)
 		var flicker := _flash * (0.7 + 0.3 * sin(Time.get_ticks_msec() * 0.09))
-		_sun.light_energy = float(_current_params()[0]) * time_sun_scale + flicker * 2.2
-		_env.ambient_light_energy = float(_current_params()[2]) * time_ambient_scale + flicker * 0.9
+		# G6 闪电视觉强度：旧 +2.2/+0.9 过曝刺眼，降为 +1.6/+0.55 并带雾光
+		_sun.light_energy = float(_current_params()[0]) * time_sun_scale + flicker * 1.6
+		_env.ambient_light_energy = float(_current_params()[2]) * time_ambient_scale + flicker * 0.55
+		_env.fog_light_energy = lerpf(1.0, 0.55, time_sky_dark) + flicker * 0.8
 
 	_update_streetlights(delta) # v0.1.2 路灯昼夜联动+Omni池
 
 func _apply(p: Array) -> void:
+	var night := clampf(time_sky_dark, 0.0, 1.0)
+	# 黄昏因子：night≈0.5 最浓且太阳还在地平线附近才暖染（深夜/正午为 0）
+	var twilight := (1.0 - absf(night * 2.0 - 1.0)) * clampf(time_sun_scale * 3.0, 0.0, 1.0)
+	_cur_sun_energy = float(p[0])
 	_sun.light_energy = float(p[0]) * time_sun_scale
-	_sun.light_color = p[1]
-	_env.ambient_light_energy = float(p[2]) * time_ambient_scale
-	_env.fog_density = float(p[3])
-	_env.fog_light_color = p[4]
-	var night_top := Color(0.02, 0.04, 0.10)
-	var night_hor := Color(0.08, 0.10, 0.18)
-	_sky_mat.sky_top_color = (p[5] as Color).lerp(night_top, time_sky_dark)
-	_sky_mat.sky_horizon_color = (p[6] as Color).lerp(night_hor, time_sky_dark)
-	_sky_mat.ground_horizon_color = (p[6] as Color).lerp(night_hor, time_sky_dark)
+	_sun.light_color = (p[1] as Color).lerp(DUSK_SUN, twilight * 0.65)
+	# 环境光：sky_contribution=0.62 后 color/energy 真正生效（quality_env）；
+	# 夜晚下限 0.30×冷蓝补光（首拍 0.16 广场仍全黑，抬至 0.30），建筑/地面留轮廓不黑剪影，路灯窗光仍是主角
+	_env.ambient_light_color = AMBIENT_DAY.lerp(AMBIENT_NIGHT, night)
+	_env.ambient_light_energy = maxf(float(p[2]) * time_ambient_scale, night * 0.30)
+	_env.fog_density = float(p[3]) * lerpf(1.0, 1.25, night)
+	# 雾色随夜色压暗（G6 第一修正：旧版恒定亮雾致夜空灰白、远景发灰）
+	_env.fog_light_color = (p[4] as Color).lerp(NIGHT_FOG, night)
+	_env.fog_light_energy = lerpf(1.0, 0.55, night)
+	var horizon := (p[6] as Color).lerp(DUSK_HORIZON, twilight * 0.45)
+	_sky_mat.sky_top_color = (p[5] as Color).lerp(NIGHT_SKY_TOP, night)
+	_sky_mat.sky_horizon_color = horizon.lerp(NIGHT_HORIZON, night)
+	_sky_mat.ground_horizon_color = horizon.lerp(NIGHT_HORIZON, night)
+	_sky_mat.ground_bottom_color = Color(0.30, 0.36, 0.30).lerp(Color(0.03, 0.04, 0.06), night)
+	# 天空能量夜值 0.45（main._apply_time 写 0.12，本函数每帧覆写为准：
+	# 天空色已 lerp 到夜色，再压到 0.12 会双重压暗只剩雾色；0.45 留夜空层次）
+	_sky_mat.sky_energy_multiplier = lerpf(1.0, 0.45, night)
+	_sky_mat.ground_energy_multiplier = lerpf(1.0, 0.30, night)
 	var density: float = [0.0, 0.55, 1.0][_quality] # 低档关粒子只留雾效，中档减半
 	_rain.amount_ratio = clampf(float(p[7]) / 1.4 * density, 0.0, 1.0)
 	_rain.emitting = _rain.amount_ratio > 0.01 and not _indoor # CR-27 室内不下雨
@@ -179,20 +213,17 @@ func _apply(p: Array) -> void:
 	cover.a = float(p[10])
 	_cover_mat.albedo_color = cover
 	_ground_cover.visible = cover.a > 0.01
-	# v0.2.0 雨天湿感起步（仅高画质版，标准版覆盖层参数保持原样）：
-	# 雨越大覆盖层越光滑反光（粗糙度 0.25→0.08、微金属感吃探针反射），
-	# 积雪则变哑光。地面材质本体的湿润降粗糙度归材质 Agent（wb.gd）。
-	if _quality_env != null and _quality_env.is_high_quality:
-		var wet := clampf(float(p[7]), 0.0, 1.0)
-		var snow_amt := clampf(float(p[8]), 0.0, 1.0)
-		_cover_mat.roughness = lerpf(0.25, 0.08, wet) if wet > 0.01 \
-			else lerpf(0.25, 0.60, snow_amt)
-		_cover_mat.metallic = 0.05 * wet
-		WB.set_wetness(wet) # CR-72 地面材质本体湿润接线（雪天 wet=0 自动恢复）
-	else:
-		WB.set_wetness(clampf(float(p[7]), 0.0, 1.0))
-	# 同步雾/曝光/饱和/Glow/探针到高画质环境（标准版内部直接返回）。
-	# 放在天空色写回之后：QualityEnv 向深蓝压天空色不会逐帧累积。
+	# G6 湿感双变体同参（旧版仅 HQ 调覆盖层、标准版雪面恒粗糙度 0.25 偏亮）：
+	# 雨越大覆盖层越光滑反光（粗糙度 0.25→0.10、微金属吃天空/探针反射，
+	# 克制不镜面），积雪变哑光 0.55。地面材质本体湿润归地面组（wb.gd）。
+	var wet := clampf(float(p[7]), 0.0, 1.0)
+	var snow_amt := clampf(float(p[8]), 0.0, 1.0)
+	_cover_mat.roughness = lerpf(0.25, 0.10, wet) if wet > 0.01 \
+		else lerpf(0.25, 0.55, snow_amt)
+	_cover_mat.metallic = 0.03 * wet
+	WB.set_wetness(wet) # CR-72 地面材质本体湿润接线（雪天 wet=0 自动恢复）
+	WB.set_snow_cover(snow_amt) # G3 积雪斑接线（贴各区域视觉顶面，补整校覆盖层被路面遮挡）
+	# 同步曝光/饱和（双变体）与雾后期/Glow/探针（HQ）到环境基线。
 	if _quality_env != null:
 		_quality_env.sync_atmosphere(float(p[0]), float(p[3]),
 			float(p[7]), float(p[8]), time_sky_dark)
@@ -386,21 +417,21 @@ func _build_streetlights() -> void:
 	_lamp_head_mat = StandardMaterial3D.new()
 	_lamp_head_mat.albedo_color = Color(0.92, 0.9, 0.84)
 	_lamp_head_mat.emission_enabled = true
-	_lamp_head_mat.emission = Color(1.0, 0.84, 0.52)
+	_lamp_head_mat.emission = Color(1.0, 0.86, 0.60)
 	_lamp_head_mat.emission_energy_multiplier = 0.0
 	var radial := _radial_texture()
 	_lamp_halo_mat = StandardMaterial3D.new()
 	_lamp_halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_lamp_halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_lamp_halo_mat.albedo_texture = radial
-	_lamp_halo_mat.albedo_color = Color(1.0, 0.82, 0.5, 0.0)
+	_lamp_halo_mat.albedo_color = Color(1.0, 0.84, 0.56, 0.0)
 	_lamp_halo_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	_lamp_halo_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	_lamp_pool_mat = StandardMaterial3D.new()
 	_lamp_pool_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_lamp_pool_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_lamp_pool_mat.albedo_texture = radial
-	_lamp_pool_mat.albedo_color = Color(1.0, 0.8, 0.48, 0.0)
+	_lamp_pool_mat.albedo_color = Color(1.0, 0.82, 0.54, 0.0)
 	_lamp_pool_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	_lamp_pool_mat.render_priority = 2
 	var mms: Dictionary = {}
@@ -447,9 +478,9 @@ func _build_streetlights() -> void:
 	for i in range(6):
 		var omni := OmniLight3D.new()
 		omni.name = "StreetlightOmni%d" % i
-		omni.light_color = Color(1.0, 0.84, 0.55)
-		omni.omni_range = 17.0
-		omni.omni_attenuation = 1.15
+		omni.light_color = Color(1.0, 0.86, 0.60)
+		omni.omni_range = 18.0
+		omni.omni_attenuation = 1.25
 		omni.shadow_enabled = false
 		omni.visible = false
 		add_child(omni)
@@ -501,13 +532,17 @@ func _update_streetlights(delta: float) -> void:
 			target = 1.0
 		"off":
 			target = 0.0
-		_: # auto:黄昏(time_sky_dark 升过 0.32)渐亮,清晨渐灭
-			target = smoothstep(0.32, 0.72, time_sky_dark)
+		_: # auto:黄昏(time_sky_dark 升过 0.32)渐亮,清晨渐灭;
+			# G6 阴雨雪雷白天日照低也自动亮（需求36，旧版只认夜色）
+			var dark_weather := clampf((0.42 - _cur_sun_energy) / 0.20, 0.0, 1.0) * 0.85
+			target = maxf(smoothstep(0.32, 0.72, time_sky_dark), dark_weather)
 	_lamp_intensity = move_toward(_lamp_intensity, target, delta * 1.4)
 	streetlight_on = _lamp_intensity > 0.05
-	_lamp_head_mat.emission_energy_multiplier = _lamp_intensity * 2.6
-	_lamp_halo_mat.albedo_color.a = _lamp_intensity * 0.55
-	_lamp_pool_mat.albedo_color.a = _lamp_intensity * 0.30
+	# G6 与窗光/招牌/HQ Glow 协调：灯头 2.6→2.2、光晕 0.55→0.42、
+	# 光斑 0.30→0.24，夜景不溢出不过曝（标准版无 Glow 仍看得见光池）
+	_lamp_head_mat.emission_energy_multiplier = _lamp_intensity * 2.2
+	_lamp_halo_mat.albedo_color.a = _lamp_intensity * 0.42
+	_lamp_pool_mat.albedo_color.a = _lamp_intensity * 0.24
 	_lamp_halo_node.visible = _lamp_intensity > 0.02
 	_lamp_pool_node.visible = _lamp_intensity > 0.02
 	if _lamp_timer < 0.4:
@@ -528,7 +563,7 @@ func _update_streetlights(delta: float) -> void:
 		if slot < ranked.size() and float(ranked[slot][0]) < 55.0:
 			var dist := float(ranked[slot][0])
 			omni2.global_position = _lamp_heads[int(ranked[slot][1])]
-			omni2.light_energy = _lamp_intensity * 1.7 * clampf(1.15 - dist / 55.0, 0.25, 1.0)
+			omni2.light_energy = _lamp_intensity * 1.55 * clampf(1.15 - dist / 55.0, 0.25, 1.0)
 			omni2.visible = true
 		else:
 			omni2.visible = false

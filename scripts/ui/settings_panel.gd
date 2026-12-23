@@ -5,9 +5,12 @@ extends CanvasLayer
 ## 协调者切自定义后回 bind 刷新档位显示）、天气五档、路灯三档、人物模型回滚开关、
 ## 音量（总/音效/环境音滑杆+静音，持久化并双写 ProjectSettings audio/* 与 user://audio.cfg）、
 ## FPS 性能悬浮窗开关、关于与更新（检测更新 + 更新日志）、
+## 兼容性诊断（运行检测显示设备/GPU/内存/刷新率/变体渲染器/帧率画质与
+## 推荐结论，可复制报告/上报日志中心，逻辑在 compatibility_diagnostics.gd）、
 ## 日志与反馈（错误上报开关 + 手动上传，M4 子 Agent E）。
 ## 本面板只发信号，不直接改 GameSettings；协调者统一应用 + 持久化后回 bind()。
-## 例外一：日志区直接调 Autoload LogCenter（自带持久化），同时发信号供协调者监听。
+## 例外一：日志区与兼容性诊断上报直接调 Autoload LogCenter（自带持久化），
+## 诊断复制走 DisplayServer.clipboard_set；同时发信号供协调者监听。
 ## 例外二（v0.1.2）：路灯/人物模型经 bind 保存的 settings 引用直接调其 setter
 ## （持久化 + 写 ProjectSettings），不依赖协调方接线即可生效；同时发信号供世界侧
 ## 即时响应（路灯）/记录（人物模型重启生效）。更新日志读 data/changelog.json，
@@ -28,6 +31,7 @@ signal character_model_changed(model: String) # realistic/q，面板已持久化
 signal guard_easter_egg_toggled(on: bool) # 门卫追逃学彩蛋开关（默认开），面板已持久化，世界侧即时 set_enabled
 signal audio_param_changed(key: String, value: Variant) # master/sfx/ambient(float 0~1)/muted(bool)，面板已持久化+双写，audio_manager 重读即可
 signal update_check_requested # 玩家点「检测更新」（面板已动态调用 update_checker.check_update(true)）
+signal compatibility_diagnostic_completed(info: Dictionary) # 兼容性检测完成（info 见 CompatibilityDiagnostics.collect）
 signal opened ## CR-05 模态互斥:集成方收到后关地图
 
 const WEATHER_KEYS: Array[String] = ["sunny", "cloudy", "rain", "snow", "storm"]
@@ -50,6 +54,8 @@ var _fps_buttons: Array[Button] = []
 var _hint_label: Label
 var _cur_fps: int = 60 # 打开面板时刷新提示用（档位+刷新率）
 var _quality_buttons: Array[Button] = []
+var _auto_status_label: Label # 自动档当前实际档/原因（仅自动档显示）
+var _auto_refresh_accum: float = 0.0
 var _weather_buttons: Array[Button] = []
 var _perf_check: CheckButton
 var _log_check: CheckButton
@@ -89,13 +95,21 @@ var _update_status: Label
 var _changelog_btn: Button
 var _changelog_box: VBoxContainer
 var _update_checker: Object # 动态解析/实例化的 update_checker 缓存（可为 Node 或 RefCounted）
+var _scroll: ScrollContainer
+var _diag_result: Label
+var _diag_status: Label
+var _diag_copy_btn: Button
+var _diag_upload_btn: Button
+var _diag_report: String = "" # 最近一次检测报告（显示/复制/上报同一份）
+var _diag_upload_pending := false # 本次手动上传是诊断上报（结论回显到诊断区）
+var _manual_upload_pending := false # 任一手动上传待回执（日志/诊断共用，防诊断文本被吞）
 
 func _init() -> void:
 	layer = 20
 	_build_panel()
 	_build_toggle_button() # 最后添加，保证在遮罩之上，面板打开时也能点它关闭
-	# 未 bind 前先按 GameSettings 默认值显示，避免面板初值为空
-	_refresh(60, 3, "sunny", false, 0.8, 1, 25, 1, 420.0, 0.8, 1, "auto", "realistic",
+	# 未 bind 前先按 GameSettings 默认值显示（默认最高画质），避免面板初值为空
+	_refresh(60, 2, "sunny", false, 1.0, 2, 40, 2, 600.0, 1.0, 2, "auto", "realistic",
 		1.0, 1.0, 1.0, false, true)
 
 ## 用 settings 当前值刷新全部控件，不触发任何信号。
@@ -117,6 +131,18 @@ func _ready() -> void:
 		lc.upload_finished.connect(_on_log_upload_finished)
 	_refresh_log_section()
 
+## 自动档动态升降时，打开着的面板每秒同步实际档与逐项参数显示
+## （档位变化由 AutoQualityController 驱动，本面板只读刷新不发信号）。
+func _process(delta: float) -> void:
+	if _root == null or not _root.visible or _settings_ref == null:
+		return
+	if _settings_ref.quality_mode != 3:
+		return
+	_auto_refresh_accum += delta
+	if _auto_refresh_accum >= 1.0:
+		_auto_refresh_accum = 0.0
+		bind(_settings_ref)
+
 func toggle_panel() -> void:
 	_root.visible = not _root.visible
 	if _root.visible:
@@ -127,6 +153,19 @@ func toggle_panel() -> void:
 		_version_label.text = "当前版本 v%s · %s（%s）" % [_current_version(), "高画质版" if _rm in ["mobile", "forward_plus"] else "标准版", _rm]
 		if _changelog_box.visible:
 			_rebuild_changelog() # 已展开时重读，拿到最新随包日志
+
+## 外部打开（主界面「设置」/关于页「更新日志」/诊断截图）：
+## show_changelog 展开更新日志区；run_diagnostic 运行兼容性检测并滚到诊断区。
+func open_panel(show_changelog: bool = false, run_diagnostic: bool = false) -> void:
+	if not _root.visible:
+		toggle_panel()
+	if show_changelog and not _changelog_box.visible:
+		_on_changelog_toggled()
+	if run_diagnostic:
+		_on_diag_run_pressed()
+		if _scroll != null and _diag_result != null:
+			# 滚到诊断报告区（布局下一帧才定，延迟一帧再定位）
+			_scroll.ensure_control_visible.call_deferred(_diag_result)
 
 ## CR-05/06 外部关闭(模态互斥/安卓返回键)
 func close_panel() -> void:
@@ -155,6 +194,11 @@ func _refresh(fps: int, quality_mode: int, weather: String, perf_overlay: bool,
 	var fps_index: int = _fps_values.find(fps)
 	_select(_fps_buttons, fps_index if fps_index >= 0 else 2) # 未知档位按默认 60 显示
 	_select(_quality_buttons, clampi(quality_mode, 0, 4))
+	if _auto_status_label != null:
+		_auto_status_label.visible = quality_mode == 3
+		if quality_mode == 3:
+			_auto_status_label.text = _settings_ref.auto_quality_status() \
+				if _settings_ref != null else "自动：按设备推荐起步，帧时/发热动态调节"
 	var weather_index: int = WEATHER_KEYS.find(weather)
 	_select(_weather_buttons, weather_index if weather_index >= 0 else 0)
 	_perf_check.set_pressed_no_signal(perf_overlay)
@@ -504,6 +548,56 @@ static func _notes_to_text(v: Variant) -> String:
 		return "\n".join(lines)
 	return str(v).strip_edges()
 
+# ---------- 兼容性诊断（CompatibilityDiagnostics 采集/推荐，面板只呈现） ----------
+
+## 运行检测：用 bind 保存的 settings 引用取帧率/画质档，实际 FPS 为
+## Engine.get_frames_per_second() 检测时刻快照。结果整段显示报告文本，
+## 复制/上报用的就是这同一份（所见即所报）。
+func _on_diag_run_pressed() -> void:
+	_run_diagnostic()
+	_diag_status.text = "检测完成（实际 FPS 为检测时刻快照，非跑分）；可复制或上报完整报告"
+
+func _run_diagnostic() -> String:
+	var info := CompatibilityDiagnostics.collect(_settings_ref)
+	_diag_report = CompatibilityDiagnostics.report_text(info)
+	_diag_result.text = _diag_report
+	compatibility_diagnostic_completed.emit(info)
+	return _diag_report
+
+func _ensure_diag_report() -> String:
+	# 未先点检测就复制/上报时自动检测一次，不让按钮点了没反应
+	return _diag_report if not _diag_report.is_empty() else _run_diagnostic()
+
+func _on_diag_copy_pressed() -> void:
+	DisplayServer.clipboard_set(_ensure_diag_report())
+	_diag_status.text = "诊断报告已复制，可粘贴到反馈/聊天中发送"
+
+## 上报诊断：整段报告作 upload_feedback(note) 的消息体（显式操作不受
+## 自动上报开关限制；info() 在关开关时会被丢弃、extra 单值又限 512 字，
+## 故不用 info 附文本）。会一并发送队列待传日志，文案先明示条数。
+func _on_diag_upload_pressed() -> void:
+	if _manual_upload_pending:
+		_diag_status.text = "已有一次手动上传待回执，请等其结论后再上报诊断（避免诊断文本未入队）"
+		return
+	var lc := _log_center()
+	if lc == null or not bool(lc.call("is_configured")):
+		_diag_status.text = "此版本未配置日志上报，诊断未上报；可点「复制诊断报告」手动反馈"
+		return
+	var report := _ensure_diag_report()
+	var pending: int = int(lc.call("pending_count"))
+	_diag_status.text = "正在上报诊断…将一并发送待传日志共 %d 条（含本次诊断）" % (pending + 1)
+	_diag_upload_pending = true
+	_manual_upload_pending = true
+	_diag_upload_btn.disabled = true
+	var accepted := bool(lc.call("upload_feedback", report))
+	if not accepted and _diag_upload_pending:
+		# 正常失败路径会同步发 upload_finished 清标记；走到这里说明无回执，
+		# 按未上报处理并恢复按钮，不假报成功
+		_diag_upload_pending = false
+		_manual_upload_pending = false
+		_diag_upload_btn.disabled = false
+		_diag_status.text = "诊断上报未成功（未入队），可复制报告手动反馈"
+
 # ---------- 日志与反馈（直调 Autoload LogCenter，缺失时整区禁用不报错） ----------
 
 func _log_center() -> Node:
@@ -548,14 +642,26 @@ func _on_log_upload_pressed() -> void:
 	if lc == null:
 		_log_status.text = "此版本未配置日志上报"
 		return
+	if _manual_upload_pending:
+		_log_status.text = "已有一次手动上传待回执，请等其结论后再上传"
+		return
 	# CR-15：手动上传会整队发送，先明示待传条数（含本次反馈条目）
 	var pending: int = int(lc.call("pending_count"))
 	_log_status.text = "正在上传…将一并发送待传日志共 %d 条（含本次反馈）" % (pending + 1)
-	lc.call("upload_feedback")
+	_manual_upload_pending = true
+	var accepted := bool(lc.call("upload_feedback"))
+	if not accepted and _manual_upload_pending:
+		_manual_upload_pending = false # 无回执的失败，恢复可点状态
 
-func _on_log_upload_finished(_success: bool, detail: String) -> void:
+func _on_log_upload_finished(success: bool, detail: String) -> void:
 	_refresh_log_section() # 成功/失败都刷新待传条数，再显示本次结论
 	_log_status.text = detail
+	_manual_upload_pending = false
+	if _diag_upload_pending:
+		_diag_upload_pending = false
+		if _diag_upload_btn != null:
+			_diag_upload_btn.disabled = false
+		_diag_status.text = ("诊断上报成功：" if success else "诊断上报未成功：") + detail
 
 # ---------- 界面构建 ----------
 
@@ -642,15 +748,15 @@ func _build_panel() -> void:
 	header.add_child(close_btn)
 	vbox.add_child(_make_separator())
 
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.get_v_scroll_bar().custom_minimum_size = Vector2(14, 0) # 加宽滚动条方便触摸
-	vbox.add_child(scroll)
+	_scroll = ScrollContainer.new()
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.get_v_scroll_bar().custom_minimum_size = Vector2(14, 0) # 加宽滚动条方便触摸
+	vbox.add_child(_scroll)
 	var content := VBoxContainer.new()
 	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content.add_theme_constant_override("separation", 14)
-	scroll.add_child(content)
+	_scroll.add_child(content)
 
 	# 1. 帧率
 	content.add_child(_make_section("帧率"))
@@ -674,6 +780,14 @@ func _build_panel() -> void:
 		var btn: Button = _add_option(quality_row, str(GameSettings.QUALITY_NAMES[i]))
 		btn.toggled.connect(_on_quality_toggled.bind(mode))
 		_quality_buttons.append(btn)
+	_auto_status_label = _make_label("", 17, Color(0.65, 0.85, 1.0))
+	_auto_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_auto_status_label.visible = false
+	content.add_child(_auto_status_label)
+	var quality_table := _make_label(GameSettings.preset_table_text(),
+		15, Color(1, 1, 1, 0.62))
+	quality_table.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(quality_table)
 	content.add_child(_make_label("改动下方任一参数将自动切换为「自定义」", 16, Color(1, 1, 1, 0.7)))
 
 	var render_parts: Array = _add_slider_param(content, "渲染缩放", 50.0, 100.0, 5.0)
@@ -845,6 +959,45 @@ func _build_panel() -> void:
 	_changelog_box.add_theme_constant_override("separation", 8)
 	_changelog_box.visible = false
 	content.add_child(_changelog_box)
+	content.add_child(_make_separator())
+
+	# 4c. 兼容性诊断：运行检测看本机结论/推荐，可复制报告或上报日志中心
+	content.add_child(_make_section("兼容性诊断"))
+	var diag_note := _make_label("检测设备型号、系统、GPU、内存、刷新率、当前变体与渲染器（标准版/高画质版 Vulkan 是否正常）、帧率与画质，并给出推荐变体/画质/帧率档。推荐为启发式判断，非真机保证，不会自动改你的设置。", 16, Color(1, 1, 1, 0.7))
+	diag_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(diag_note)
+	var diag_run_btn := Button.new()
+	diag_run_btn.text = "运行兼容性检测"
+	diag_run_btn.focus_mode = Control.FOCUS_NONE
+	diag_run_btn.custom_minimum_size = Vector2(0, 58)
+	_style_button(diag_run_btn, 23)
+	diag_run_btn.pressed.connect(_on_diag_run_pressed)
+	content.add_child(diag_run_btn)
+	_diag_result = _make_label("尚未检测，点上方按钮查看本机兼容结论。", 18, Color(1, 1, 1, 0.9))
+	_diag_result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(_diag_result)
+	var diag_row := HBoxContainer.new()
+	diag_row.add_theme_constant_override("separation", 10)
+	content.add_child(diag_row)
+	_diag_copy_btn = Button.new()
+	_diag_copy_btn.text = "复制诊断报告"
+	_diag_copy_btn.focus_mode = Control.FOCUS_NONE
+	_diag_copy_btn.custom_minimum_size = Vector2(0, 58)
+	_diag_copy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_button(_diag_copy_btn, 21)
+	_diag_copy_btn.pressed.connect(_on_diag_copy_pressed)
+	diag_row.add_child(_diag_copy_btn)
+	_diag_upload_btn = Button.new()
+	_diag_upload_btn.text = "上报诊断到日志中心"
+	_diag_upload_btn.focus_mode = Control.FOCUS_NONE
+	_diag_upload_btn.custom_minimum_size = Vector2(0, 58)
+	_diag_upload_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_button(_diag_upload_btn, 21)
+	_diag_upload_btn.pressed.connect(_on_diag_upload_pressed)
+	diag_row.add_child(_diag_upload_btn)
+	_diag_status = _make_label("", 16, Color(1, 1, 1, 0.7))
+	_diag_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(_diag_status)
 	content.add_child(_make_separator())
 
 	# 5. 日志与反馈：自动上报开关（默认开，含启动日志）+ 手动上传

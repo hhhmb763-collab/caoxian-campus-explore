@@ -9,6 +9,8 @@ var _player: Node3D
 var _settings: GameSettings
 var _accum := 0.0
 var _frame_ms: Array[float] = []
+var _thermal_label: String = "未知"
+var _thermal_accum: float = 99.0 # 首刷即采，之后 5 秒一采（Java 调用不高频）
 
 # CR-20 UI 在 _init 建(与其余面板一致),bind 在 add_child 前后调用都安全
 func _init() -> void:
@@ -78,14 +80,25 @@ func _process(delta: float) -> void:
 	var quality := _settings.quality_label() if _settings != null else "-"
 	var scale := get_viewport().scaling_3d_scale
 	var pos := _player.global_position if _player != null else Vector3.ZERO
-	_label.text = "FPS %d  帧时间 %.1fms  1%%low %.0ffps\n档位 %d帧 / 画质%s / 缩放%.2f\nDrawCalls %d  对象 %d  节点 %d\n纹理显存 %.0fMB  缓冲显存 %.0fMB\nGPU %s\n坐标 (%.0f, %.0f, %.0f)" % [
+	# 自动档调节状态与热状态（plan：调节范围与当前参数性能窗可见）；
+	# 热状态走 DeviceProfile（安卓 PowerManager，桌面未知），0.5s 刷新同频
+	var auto_line := ""
+	if _settings != null and _settings.quality_mode == 3:
+		auto_line = "\n" + _settings.auto_quality_status()
+	_thermal_accum += 0.5
+	if _thermal_accum >= 5.0:
+		_thermal_accum = 0.0
+		_thermal_label = DeviceProfile.thermal_label(DeviceProfile.thermal_status())
+	var thermal := _thermal_label
+	_label.text = "FPS %d  帧时间 %.1fms  1%%low %.0ffps\n档位 %d帧 / 画质%s / 缩放%.2f%s\nDrawCalls %d  对象 %d  节点 %d\n纹理显存 %.0fMB  缓冲显存 %.0fMB · 热状态%s\nGPU %s\n坐标 (%.0f, %.0f, %.0f)" % [
 		Engine.get_frames_per_second(), avg, 1000.0 / maxf(low_ms, 0.01),
-		fps_tier, quality, scale,
+		fps_tier, quality, scale, auto_line,
 		int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)),
 		int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)),
 		get_tree().get_node_count(),
 		Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0,
 		Performance.get_monitor(Performance.RENDER_BUFFER_MEM_USED) / 1048576.0,
+		thermal,
 		RenderingServer.get_video_adapter_name(),
 		pos.x, pos.y, pos.z,
 	]

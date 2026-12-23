@@ -22,14 +22,26 @@ extends Node3D
 ## （Walk/Walk_Formal/Jog_Fwd/Sprint/Idle/Idle_Talking/Sitting_Idle/
 ## Sitting_Talking/Driving/Jump*，去手指骨、15fps），全体 NPC 共享一份。
 ## route 点 y 应为 0（地面），行走时 y 固定 0。无碰撞体（不挡玩家）。
-## G6 高画质配合（v0.2.0）：人物材质 PBR 化——由校服贴图颜色分类运行时生成
-## 粗糙度贴图（皮肤约 0.52 / 布料约 0.84~0.92 / 深色鞋裤约 0.78，头发独立
-## 材质 0.48），雨天整体乘 0.78 变湿润；脚下接触暗角圆盘（径向渐变贴图，
+## 脚陷地修复（v0.2.1，与主角同因）：地面视觉薄板顶面高出碰撞面
+## 6~30cm（广场 0.18~0.24/跑道 0.20/道路 0.14），NPC 整节点 y 按
+## Campus.ground_visual_offset() 平滑抬升贴视觉面，路线 x/z 不变；
+## 猫狗同法。接触暗角随节点一并抬到视觉面之上（原在薄板下被遮）。
+## G5 半写实（v0.2.1）：人物材质 PBR 分区——由校服贴图颜色分类运行时生成
+## 粗糙度贴图（皮肤 0.58 不油光 / 布料 0.86~0.93 / 深色鞋裤 0.80，头发独立
+## 材质 0.52），雨天整体乘 0.78 变湿润；脚下接触暗角圆盘（径向渐变贴图，
 ## Decal 在 Compatibility 不支持故用双渲染器通用圆盘，官方 using_decals.rst
 ## blob shadow 替代法），>38m 隐藏、28~38m 渐隐，雨/夜降低强度。
+## 智能行为（v0.2.1 NPC 智能组）：组长/单人由目的地状态机驱动——按时段
+## 作息权重选食堂/教学楼/宿舍/操场/广场等目的地，经 NPCNav 路网 A* 沿
+## 人行道/廊道行走（右行偏移、不穿楼不抄草坪），可进楼经门厅走廊楼梯
+## 上下层停留再出楼；老师按主楼→教学楼→艺体楼→广场巡查路线；团体途中
+## 停下成圈聊天再出发，情侣并肩。分离转向避让玩家与其他 NPC（空间哈希
+## 邻居查询，同组队形豁免），雨天无伞加快+遮蔽边绕行+门廊躲雨、雪天
+## 慢行。寻路每帧限额、远处降频沿用分帧，不掉帧。猫晒太阳/躲雨、狗
+## 巡游嗅闻、鸟飞落啄食/檐下避雨见 AnimalManager。
 ## 书包（v0.2.0 修复）：真实比例程序化建模（包体/前袋/侧袋/肩带/拉链/
 ## 提手/水壶，合并单网格顶点色，配色随校服），BoneAttachment3D 绑
-## spine_03（胸部）随走跑动画运动，弹簧延迟次级晃动（≤~4°）；旧版单盒
+## spine_02（胸部）随走跑动画运动，弹簧延迟次级晃动（≤~4°）；旧版单盒
 ## 挂模型根固定不动已废弃。Q 版回滚同样绑 torso 骨且保持真实尺寸。
 
 const REALISTIC_PATHS: Array[String] = [
@@ -132,11 +144,15 @@ static var _uniform_meshes: Dictionary = {} # Q 版换色缓存 "模型_校服" 
 static var _weather_name: String = "sunny"
 static var _contact_mesh: QuadMesh
 static var _contact_tex: Texture2D
-static var _contact_base_alpha: float = 0.34 # 由天气/夜晚刷新（AnimalManager）
+static var _contact_base_alpha: float = 0.30 # 由天气/夜晚刷新（AnimalManager）
 static var _wet_factor: float = 1.0
 static var _manager: Node3D # AnimalManager（兼天气监听）
 static var _frame: int = 0
 static var _pack_mat: StandardMaterial3D # 书包顶点色材质（全体共享）
+static var _hour: float = 10.0 # 游戏时段 0~24（AnimalManager 轮询 main._hour）
+static var _player_pos: Vector3 = Vector3.INF # 玩家位置（避让用，INF=未知）
+static var _spatial: Dictionary = {} # 空间哈希 Vector2i -> Array[NPC]（4Hz 重建）
+static var _paths_this_frame: int = 0 # 寻路分帧限额计数
 
 var _idx: int = -1
 var _role: int = ROLE_STUDENT
@@ -150,6 +166,7 @@ var _speed: float = 1.2
 var _phase: float = 0.0
 var _target_idx: int = 0
 var _anim_phase: float = 0.0
+var _ground_offset: float = -1.0 # 地面视觉薄板抬升（-1=未吸附，首帧直接对齐）
 var _built: bool = false
 var _realistic: bool = true
 var _paused: bool = false # 与玩家对话中暂停
@@ -192,6 +209,26 @@ var _pack_y_vel: float = 0.0
 var _pack_prev_pos := Vector3.ZERO
 var _pack_prev_vel := Vector3.ZERO
 var _pack_prev_valid: bool = false
+# 目的地状态机（组长/单人决策，成员跟随队形）
+var _path: Array[Vector3] = [] # 当前路径路点（室外 y=0，室内为真实层高）
+var _path_i: int = 0
+var _indoor_from: int = -1 # 路径中室内段起始下标（门前点），-1=纯室外
+var _exit_path: Array[Vector3] = [] # 室内停留后出楼路径（室内路径逆序）
+var _dwell_left: float = 0.0 # 目的地停留倒计时
+var _dwell_indoor: bool = false
+var _next_decision: float = 6.0 # 首次/再次选目的地倒计时（期间走旧巡逻线）
+var _dest_kind: String = ""
+var _dest_name: String = ""
+var _indoor: bool = false # 当前是否在建筑内（伞/地面偏移/分离强度据此）
+var _lane_offset: float = 0.8 # 右行横向偏移（米，人行道内错开对向人流）
+var _move_speed: float = 0.0 # 实际移动速度（动画同步）
+var _arrivals: int = 0 # 到达目的地次数（诊断）
+var _patrol_step: int = 0 # 老师巡查路线步进
+var _rng := RandomNumberGenerator.new()
+var _pending_dwell: float = 12.0 # 到达后停留时长（选目的地时定）
+var _exiting: bool = false # 正在走出楼路径
+var _pending_force: String = "" # 室内时强制目的地：出楼后再执行
+var _yield_factor: float = 1.0 # 正前方有人时减速让行（分离计算时刷新）
 
 static func character_model() -> String:
 	var v := str(ProjectSettings.get_setting("characters/model", "realistic")).strip_edges().to_lower()
@@ -212,14 +249,20 @@ static func _shared_sphere() -> SphereMesh:
 		_sphere_mesh.rings = 8
 	return _sphere_mesh
 
-static func _mat(color: Color, roughness: float = 0.88) -> StandardMaterial3D:
-	var key := "%s_%.2f" % [color.to_html(), roughness]
+## G5 配件材质分区：默认布料/毛发哑光电介质；金属件（伞杆等）
+## 传 metallic>0，湿润伞面传更高 specular。缓存键含全参数防串材质。
+static func _mat(color: Color, roughness: float = 0.88,
+		metallic: float = 0.0, specular: float = 0.38) -> StandardMaterial3D:
+	var key := "%s_%.2f_%.2f_%.2f" % [color.to_html(), roughness, metallic, specular]
 	if _mat_cache.has(key):
 		return _mat_cache[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = roughness
-	m.metallic_specular = 0.45
+	m.metallic = metallic
+	m.metallic_specular = specular # 布料/配件电介质高光克制
+	m.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
+	m.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
 	_mat_cache[key] = m
 	return m
 
@@ -267,21 +310,21 @@ static func _roughness_texture(albedo: Texture2D, size: int) -> Texture2D:
 			var c := img.get_pixel(x, y)
 			var lum := c.r * 0.299 + c.g * 0.587 + c.b * 0.114
 			var sat := maxf(c.r, maxf(c.g, c.b)) - minf(c.r, minf(c.g, c.b))
-			var rough := 0.88 # 布料默认
+			var rough := 0.90 # 布料默认哑光（与 player.gd 同分区）
 			if lum > 0.80:
-				rough = 0.80 # 白校服/白鞋略光滑
+				rough = 0.82 # 白校服/白鞋
 			elif sat > 0.28:
-				rough = 0.84 # 红/蓝校服
+				rough = 0.86 # 红/蓝校服
 			elif lum < 0.18:
-				rough = 0.78 # 深色鞋裤皮革感
+				rough = 0.80 # 深色鞋裤
 			elif lum < 0.32 and sat < 0.10:
-				rough = 0.92 # 灰黑长裤最哑光
+				rough = 0.93 # 灰黑长裤最哑光
 			if c.r > 0.35 and c.r > c.g and c.g > c.b:
 				var gr := c.g / c.r
 				var br := c.b / c.r
 				var skin := smoothstep(0.44, 0.58, gr) * (1.0 - smoothstep(0.86, 0.96, gr)) \
 						* smoothstep(0.20, 0.34, br) * (1.0 - smoothstep(0.72, 0.86, br))
-				rough = lerpf(rough, 0.52, skin) # 皮肤
+				rough = lerpf(rough, 0.58, skin) # 皮肤自然不油光
 			out.set_pixel(x, y, Color(rough, rough, rough, 1.0))
 	out.generate_mipmaps()
 	return ImageTexture.create_from_image(out)
@@ -300,13 +343,13 @@ static func _apply_wet(weather_name: String) -> void:
 
 ## 接触暗角强度：晴天最实，雨天地面已暗、夜晚光照弱，均降低避免黑斑。
 static func _refresh_contact_alpha(weather_name: String, night: float) -> void:
-	var base := 0.34
+	var base := 0.30
 	match weather_name:
 		"cloudy": base = 0.30
 		"rain": base = 0.22
 		"storm": base = 0.20
 		"snow": base = 0.26
-	_contact_base_alpha = lerpf(base, 0.15, clampf(night, 0.0, 1.0))
+	_contact_base_alpha = lerpf(base, 0.13, clampf(night, 0.0, 1.0))
 
 ## 脚下接触暗角圆盘：共享径向渐变贴图+QuadMesh（FACE_Y 贴地），每人一份
 ## 材质以便按距离渐隐；无光照黑 alpha 叠加，不投射/不接收阴影。
@@ -320,7 +363,7 @@ func _make_contact_disc() -> MeshInstance3D:
 			for x in 128:
 				var d := Vector2(float(x) - 63.5, float(y) - 63.5).length() / 63.5
 				var a := pow(clampf(1.0 - d, 0.0, 1.0), 1.7)
-				img.set_pixel(x, y, Color(0.02, 0.02, 0.03, a))
+				img.set_pixel(x, y, Color(0.030, 0.028, 0.025, a)) # 暖中性灰，防偏蓝
 		img.generate_mipmaps()
 		_contact_tex = ImageTexture.create_from_image(img)
 	_contact_mat = StandardMaterial3D.new()
@@ -390,6 +433,10 @@ func setup(route: Array, speed: float, uniform: int, phase: float) -> void:
 		_idx = _registry.size()
 	_registry[_idx] = self
 	_assign_role(route)
+	_rng.seed = 12345 + _idx * 7919
+	_lane_offset = 0.55 + float((_idx * 37) % 50) / 100.0 # 0.55~1.04m
+	_next_decision = 3.0 + float((_idx * 53) % 17) # 错开首次决策，防同帧扎堆寻路
+	_patrol_step = _idx % 6
 	_build()
 	_place_initial()
 	_ensure_manager()
@@ -609,17 +656,17 @@ func _build_hair(skeleton: Skeleton3D, variant: int) -> void:
 	skeleton.add_child(attach)
 	var sph := _shared_sphere()
 	# Head 骨原点约在下巴上方，头顶约 +0.21；发盖罩住头顶/后脑，露出脸
-	_part(attach, sph, Vector3(0, 0.13, -0.002), Vector3(0.21, 0.19, 0.24), hair, false, 0.48)
+	_part(attach, sph, Vector3(0, 0.13, -0.002), Vector3(0.21, 0.19, 0.24), hair, false, 0.52)
 	if _sex == 1:
 		if _role == ROLE_TEACHER:
-			_part(attach, sph, Vector3(0, 0.17, -0.10), Vector3(0.11, 0.11, 0.11), hair, false, 0.48) # 发髻
+			_part(attach, sph, Vector3(0, 0.17, -0.10), Vector3(0.11, 0.11, 0.11), hair, false, 0.52) # 发髻
 		else:
 			_part(attach, _shared_box(), Vector3(0, -0.10, -0.105),
-				Vector3(0.175, 0.40, 0.055), hair, false, 0.48) # 长发后片
+				Vector3(0.175, 0.40, 0.055), hair, false, 0.52) # 长发后片
 
 ## 书包（约 60% 学生）/ 老师书本：绑脊柱骨骼随动画运动（v0.2.0）。
 ## 旧版挂模型根（self）固定不动、单盒 Q 版感，已改为真实比例建模 +
-## BoneAttachment3D(spine_03) + 弹簧次级晃动，见 _spine_base/_update_pack_sway。
+## BoneAttachment3D(spine_02) + 弹簧次级晃动，见 _spine_base/_update_pack_sway。
 func _build_accessories(variant: int, skeleton: Skeleton3D, model_scale: float) -> void:
 	if _role == ROLE_TEACHER:
 		var book_colors: Array[Color] = [Color.html("#7a2020"), Color.html("#274b73"),
@@ -639,12 +686,15 @@ func _build_accessories(variant: int, skeleton: Skeleton3D, model_scale: float) 
 ## 时书包轴向与模型一致、枢轴落在 top_root（模型根空间，肩高背部），
 ## 并除以模型缩放保持真实米制尺寸（Q 版大缩放下也不放大书包）。
 ## 无骨骼（程序化回退）时挂 _body/自身，仍随躯干起伏。
+## G5 实测：UAL1 动画 spine_03 相对 rest 前倾约 27°（spine_02/neck
+## 近直立，胸部网格多骨权重摊平），书包绑 spine_03 会整包前栽、
+## 肩带悬空成框；改绑 spine_02 后贴背（主角/驾驶员同改）。
 func _spine_base(skeleton: Skeleton3D, model_scale: float, top_root: Vector3) -> Node3D:
 	var base := Node3D.new()
 	base.name = "BackpackBase"
 	if skeleton != null:
 		var bone := -1
-		for bone_name in ["spine_03", "spine_02", "Chest", "chest", "Spine",
+		for bone_name in ["spine_02", "spine_03", "Chest", "chest", "Spine",
 				"spine_01", "torso"]:
 			bone = skeleton.find_bone(bone_name)
 			if bone >= 0:
@@ -695,8 +745,8 @@ func _build_backpack(skeleton: Skeleton3D, model_scale: float, variant: int,
 	if _pack_mat == null:
 		_pack_mat = StandardMaterial3D.new()
 		_pack_mat.vertex_color_use_as_albedo = true
-		_pack_mat.roughness = 0.84
-		_pack_mat.metallic_specular = 0.40
+		_pack_mat.roughness = 0.88 # 书包尼龙布面
+		_pack_mat.metallic_specular = 0.35
 	mi.material_override = _pack_mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	mi.visibility_range_end = 60.0 # 细节远处不可见，省绘制（人物本体 140m）
@@ -739,8 +789,9 @@ static func _backpack_parts(strap_depth: float, with_bottle: bool) -> Array:
 	for side in [-1.0, 1.0]: # 双肩带：背段→过肩段→胸前段+饰条+调节扣
 		var x: float = side * 0.105
 		parts.append([Vector3(x, -0.07, 0.018), Vector3(0.055, 0.17, 0.016), 2, Vector3(0.05, 0, 0)])
-		parts.append([Vector3(x, 0.032, (0.02 + strap_depth) * 0.5),
-			Vector3(0.055, 0.016, strap_depth + 0.02), 2, Vector3(-0.04, 0, 0)])
+		# 过肩段贴肩下斜到胸前段顶（旧 y=+0.032 水平悬空成框，G5 截图实测）
+		parts.append([Vector3(x, 0.0, (0.02 + strap_depth) * 0.5),
+			Vector3(0.055, 0.016, strap_depth + 0.02), 2, Vector3(0.12, 0, 0)])
 		parts.append([Vector3(x, -0.145, strap_depth), Vector3(0.055, 0.25, 0.016), 2, Vector3(0.06, 0, 0)])
 		parts.append([Vector3(x, -0.145, strap_depth + 0.010), Vector3(0.014, 0.25, 0.006), 1, Vector3(0.06, 0, 0)])
 		parts.append([Vector3(x, -0.20, strap_depth + 0.012), Vector3(0.06, 0.045, 0.014), 2, Vector3.ZERO])
@@ -881,7 +932,7 @@ func _build_procedural(variant: int) -> void:
 	_part(_body, box, Vector3(0, 1.24, 0), Vector3(0.455, 0.09, 0.285), accent)
 	_part(_body, box, Vector3(0, 1.39, 0), Vector3(0.11, 0.09, 0.11), skin)
 	_part(_body, sph, Vector3(0, 1.52, 0), Vector3(0.28, 0.30, 0.29), skin, true, 0.55)
-	_part(_body, sph, Vector3(0, 1.60, -0.025), Vector3(0.305, 0.20, 0.315), hair, false, 0.48)
+	_part(_body, sph, Vector3(0, 1.60, -0.025), Vector3(0.305, 0.20, 0.315), hair, false, 0.52)
 	if _sex == 1:
 		_part(_body, box, Vector3(0, 1.38, -0.145), Vector3(0.24, 0.42, 0.06), hair)
 	_arm_l = _limb(Vector3(-0.285, 1.30, 0), Vector3(0.13, 0.52, 0.15), sleeve, skin, true)
@@ -1004,36 +1055,48 @@ func _update(dt: float) -> void:
 				rotation.y = lerp_angle(rotation.y, atan2(d.x, d.z), minf(1.0, dt * 8.0))
 		_pose(dt, false, 0.0)
 		_update_pack_sway(dt)
+		_apply_ground_offset(dt)
 		return
 	if _is_leader():
 		_update_group_chat(dt)
+	_refresh_indoor()
 	var leader := _leader()
 	var moving := false
 	var eff_speed := _eff_speed()
+	_move_speed = 0.0
 	if leader != null and leader.visible: # 组长与玩家对话时成员也靠拢等待，不散开
 		moving = _follow_leader(leader, dt)
-		eff_speed = leader._eff_speed()
-		if leader._group_stop_left > 0.0:
-			moving = false
-			if _kind == KIND_COUPLE:
+		eff_speed = maxf(leader._move_speed, leader._eff_speed() * 0.8)
+		if leader._group_stop_left > 0.0 or leader._dwell_left > 0.0:
+			# 团体停留聊天：成员靠拢后转身面朝组长成圈，不再原地朝前
+			if position.distance_to(leader.position) < 1.6:
+				moving = false
 				var d := leader.position - position
 				d.y = 0.0
 				if d.length() > 0.05:
 					rotation.y = lerp_angle(rotation.y, atan2(d.x, d.z), minf(1.0, dt * 6.0))
-	elif _group_stop_left > 0.0:
-		_group_stop_left -= dt
-		if _kind == KIND_COUPLE:
-			var partner := _group_member(1)
-			if partner != null:
-				var d := partner.position - position
-				d.y = 0.0
-				if d.length() > 0.05:
-					rotation.y = lerp_angle(rotation.y, atan2(d.x, d.z), minf(1.0, dt * 6.0))
 	else:
-		moving = _walk_route(dt, eff_speed)
+		# 组长/单人（或组长被画质档隐藏的成员）走目的地状态机
+		moving = _update_brain(dt, eff_speed)
+		eff_speed = maxf(_move_speed, 0.01)
+	_refresh_indoor() # 移动后刷新，进门当帧收伞/切地面偏移
 	_pose(dt, moving, eff_speed)
 	_update_pack_sway(dt)
 	_update_umbrella_sway(dt, moving)
+	_apply_ground_offset(dt)
+
+## 整节点 y 贴视觉地面（路线逻辑仍按 y=0 推进，本函数最后覆写 y；
+## 跨薄板边缘平滑过渡，首帧吸附避免出生下陷动画）。
+func _apply_ground_offset(dt: float) -> void:
+	if _indoor:
+		_ground_offset = position.y # 室内 y 为楼层真实高度，不贴室外薄板
+		return
+	var target := Campus.ground_visual_offset(position.x, position.z)
+	if _ground_offset < 0.0 or absf(target - _ground_offset) < 0.0005:
+		_ground_offset = target
+	else:
+		_ground_offset = lerpf(_ground_offset, target, 1.0 - exp(-14.0 * dt))
+	position.y = _ground_offset
 
 func _group_member(slot: int) -> NPC:
 	for g in GROUPS:
@@ -1054,12 +1117,22 @@ func _group_members() -> Array:
 					out.append(n)
 	return out
 
-## 有效移速：雨/雷没伞（且无人共撑）加快 50% 小跑躲雨。
+## 有效移速：雨/雷没伞小跑躲雨（+50%/+65%），有伞也加快赶路；
+## 雪天慢行防滑（-18%）；室内/楼梯放慢；去操场学生小跑热身。
 func _eff_speed() -> float:
-	if (_weather_name == "rain" or _weather_name == "storm") \
-			and not _has_umbrella and not _covered_by_partner:
-		return _speed * 1.5
-	return _speed
+	var v := _speed
+	match _weather_name:
+		"rain":
+			v *= 1.5 if (not _has_umbrella and not _covered_by_partner) else 1.12
+		"storm":
+			v *= 1.65 if (not _has_umbrella and not _covered_by_partner) else 1.20
+		"snow":
+			v *= 0.82
+	if _indoor:
+		v *= 0.88
+	elif _dest_kind == "track" and _role == ROLE_STUDENT and _kind != KIND_COUPLE:
+		v *= 1.55 # 去操场跑步热身（Jog 动画）
+	return v
 
 func _walk_route(dt: float, eff_speed: float) -> bool:
 	if _route.size() < 2 or eff_speed <= 0.01:
@@ -1079,16 +1152,20 @@ func _walk_route(dt: float, eff_speed: float) -> bool:
 	delta_pos.y = 0.0
 	var dist := delta_pos.length()
 	var dir := delta_pos / dist
-	rotation.y = lerp_angle(rotation.y, atan2(dir.x, dir.z), minf(1.0, dt * 7.0))
-	var step := eff_speed * dt
-	if step >= dist:
+	var sep := _separation_velocity(false)
+	var vel := dir * eff_speed * _yield_factor + sep
+	rotation.y = lerp_angle(rotation.y, atan2(vel.x, vel.z), minf(1.0, dt * 7.0))
+	var step_vec := vel * dt
+	if step_vec.length() >= dist and sep.length() < 0.05:
 		position = Vector3(target.x, 0.0, target.z)
 		_target_idx = (_target_idx + 1) % _route.size()
 		_anim_phase += dist * 3.4
+		_move_speed = eff_speed
 	else:
-		position += dir * step
+		_apply_move(step_vec, false)
 		position.y = 0.0
-		_anim_phase += step * 3.4
+		_anim_phase += step_vec.length() * 3.4
+		_move_speed = step_vec.length() / maxf(dt, 0.001)
 	return true
 
 ## 跟随组长保持队形；落队（对话/转弯）时加速追回。
@@ -1102,28 +1179,438 @@ func _follow_leader(leader: NPC, dt: float) -> bool:
 	if dist < 0.03:
 		return false
 	var max_speed := leader._eff_speed() * 1.7 + 0.6
-	var step := minf(dist, max_speed * dt)
-	position += to / dist * step
-	position.y = 0.0
-	_anim_phase += step * 3.4
+	var vel := to / dist * minf(max_speed, dist / maxf(dt, 0.001))
+	vel += _separation_velocity(true) # 避让玩家/其他团体，不穿人
+	var step_vec := vel * dt
+	if step_vec.length() > dist + 0.25:
+		step_vec = step_vec.normalized() * (dist + 0.25)
+	_apply_move(step_vec, leader._indoor or _indoor)
+	# 室内/楼梯跟随组长高度（队形纵深小，高度差可忽略），室外贴地面
+	if leader._indoor or _indoor:
+		position.y = lerpf(position.y, leader.position.y, minf(1.0, dt * 10.0))
+	else:
+		position.y = 0.0
+	_move_speed = step_vec.length() / maxf(dt, 0.001)
+	_anim_phase += step_vec.length() * 3.4
 	return dist > 0.08
+
+
+# ---------------------------------------------------------------- 目的地状态机
+
+## 室内判定（建筑占地内缩 0.2m）：驱动收伞、地面偏移、分离强度。
+func _refresh_indoor() -> void:
+	NPCNav.ensure_built()
+	var inside := NPCNav.point_in_building(Vector2(position.x, position.z), -0.2)
+	if inside != _indoor:
+		_indoor = inside
+		_refresh_umbrella()
+
+## 组长/单人决策更新：停留聊天 -> 出楼 -> 沿路径前往 -> 到达停留 -> 再选。
+## 首次决策前（及寻路失败重试间隙）沿用旧巡逻线，不站桩。
+func _update_brain(dt: float, eff_speed: float) -> bool:
+	if _group_stop_left > 0.0:
+		_group_stop_left -= dt
+		var partner := _group_member(1)
+		if partner != null:
+			var d := partner.position - position
+			d.y = 0.0
+			if d.length() > 0.05:
+				rotation.y = lerp_angle(rotation.y, atan2(d.x, d.z), minf(1.0, dt * 6.0))
+		return false
+	if _dwell_left > 0.0:
+		_dwell_left -= dt
+		var sep := _separation_velocity(false)
+		if sep.length() > 0.30:
+			# 停留时有人贴近则小步让开，不堵路/门洞
+			_apply_move(sep.normalized() * minf(0.55, sep.length()) * dt, _indoor)
+		if _kind == KIND_COUPLE:
+			var partner := _group_member(1)
+			if partner != null:
+				var d := partner.position - position
+				d.y = 0.0
+				if d.length() > 0.05:
+					rotation.y = lerp_angle(rotation.y, atan2(d.x, d.z), minf(1.0, dt * 5.0))
+		if _dwell_left <= 0.0:
+			if not _exit_path.is_empty():
+				_path = _exit_path
+				_exit_path = []
+				_path_i = 0
+				_indoor_from = 0
+				_exiting = true
+				_dwell_indoor = false
+			else:
+				_next_decision = minf(_next_decision, 0.1)
+		return false
+	if not _path.is_empty():
+		var moving := _follow_path(dt, eff_speed)
+		if _path_i >= _path.size():
+			_path.clear()
+			_indoor_from = -1
+			_arrivals += 1
+			if _exiting:
+				_exiting = false
+				_dest_kind = ""
+				if not _pending_force.is_empty():
+					var fk := _pending_force
+					_pending_force = ""
+					_pick_destination(fk)
+				else:
+					_next_decision = 0.05
+			else:
+				_dwell_left = _pending_dwell
+		return moving
+	_next_decision -= dt
+	if _next_decision <= 0.0:
+		if _paths_this_frame >= 2:
+			_next_decision = 0.12 + float(_idx % 5) * 0.03 # 寻路分帧限额
+		else:
+			_pick_destination()
+	if _path.is_empty():
+		return _walk_route(dt, eff_speed)
+	return false
+
+## 按时段作息/角色/天气选目的地并寻路（force_kind 供诊断/测试直达）。
+func _pick_destination(force_kind: String = "") -> void:
+	_paths_this_frame += 1
+	var kind := force_kind
+	if kind.is_empty():
+		if _role == ROLE_TEACHER:
+			var patrol: Array[String] = ["main", "teaching", "hall", "plaza", "teaching", "main"]
+			kind = patrol[_patrol_step % patrol.size()]
+			_patrol_step += 1
+		else:
+			kind = _weighted_kind()
+	var dests := NPCNav.destinations(kind)
+	if dests.is_empty():
+		_next_decision = 4.0
+		return
+	var dest: Dictionary = dests[_rng.randi() % dests.size()]
+	if dests.size() > 1 and str(dest["name"]) == _dest_name:
+		dest = dests[_rng.randi() % dests.size()] # 尽量不连去同一栋
+	var point: Vector3 = dest["point"]
+	var building: Dictionary = dest["building"]
+	var raining := _weather_name == "rain" or _weather_name == "storm"
+	# 雨天无伞且目的地在户外：改去最近建筑门廊下躲雨停留
+	if raining and building.is_empty() and not _has_umbrella and not _covered_by_partner:
+		var best: Dictionary = {}
+		var best_d := INF
+		for b_v in Campus.buildings():
+			var b: Dictionary = b_v
+			var dd := position.distance_squared_to(NPCNav.door_point(b))
+			if dd < best_d:
+				best_d = dd
+				best = b
+		if not best.is_empty():
+			point = NPCNav.porch_point(best, _rng.randf_range(-6.0, 6.0))
+			kind = "shelter"
+			dest = {"kind": kind, "name": str(best["name"]) + "门廊", "point": point,
+				"building": {}, "indoor": false}
+			building = {}
+	var shelter_pref := 1.0 if (raining and not _has_umbrella
+			and not _covered_by_partner) else 0.0
+	var outdoor := NPCNav.find_path(position, point, shelter_pref)
+	if outdoor.is_empty():
+		_next_decision = 5.0
+		return
+	_dest_kind = kind
+	_dest_name = str(dest["name"])
+	_path = outdoor
+	_path_i = 0
+	_indoor_from = -1
+	_dwell_indoor = false
+	# 建筑目的地：按概率进楼（雨雪/夜间更高），室内人数封顶防全员消失
+	if not building.is_empty():
+		var enter_p := 0.55
+		if raining:
+			enter_p = 0.82
+		elif _weather_name == "snow":
+			enter_p = 0.68
+		if _hour >= 21.5 or _hour < 6.0:
+			enter_p = 0.85
+		if _rng.randf() < enter_p and _indoor_count() + _group_members().size() < 15:
+			var floors := int(building.get("floors", 1))
+			var max_floor := mini(floors - 1, 1 if kind == "canteen" or kind == "hall" else 3)
+			var floor_idx := _rng.randi_range(0, maxi(0, max_floor))
+			var indoor := NPCNav.indoor_path(building, floor_idx, _rng.randf_range(-8.0, 8.0))
+			_indoor_from = _path.size() - 1 # 门前点为室内段起点
+			for i in range(1, indoor.size()):
+				_path.append(indoor[i])
+			_exit_path = []
+			for i in range(indoor.size() - 1, -1, -1):
+				_exit_path.append(indoor[i])
+			_dwell_indoor = true
+	if not _dwell_indoor and not building.is_empty():
+		# 户外停留在门侧空地，不堵门洞（进出人流从门前点通过）
+		var side := _rng.randf_range(2.5, 6.0) * (1.0 if _rng.randf() < 0.5 else -1.0)
+		_path.append(point + Vector3(side, 0, 1.6))
+	elif not _dwell_indoor and kind in ["plaza", "track", "basketball", "gate"]:
+		_path.append(point + Vector3(_rng.randf_range(-2.5, 2.5), 0,
+				_rng.randf_range(-2.5, 2.5))) # 场地停留点错开，不叠人
+	_pending_dwell = _dwell_duration(kind, raining)
+
+func _dwell_duration(kind: String, raining: bool) -> float:
+	var base := _rng.randf_range(12.0, 28.0)
+	match kind:
+		"canteen":
+			base = _rng.randf_range(25.0, 50.0)
+		"teaching", "training", "main", "hall":
+			base = _rng.randf_range(30.0, 75.0)
+		"dorm":
+			base = _rng.randf_range(35.0, 80.0)
+		"plaza":
+			base = _rng.randf_range(18.0, 42.0) if _kind == KIND_COUPLE else _rng.randf_range(10.0, 26.0)
+		"track":
+			base = _rng.randf_range(14.0, 32.0)
+		"shelter":
+			base = _rng.randf_range(14.0, 26.0)
+	if not _dwell_indoor and raining:
+		base *= 0.55 # 雨天户外不停久
+	if not _dwell_indoor and _weather_name == "snow":
+		base *= 0.7
+	return base
+
+## 时段作息权重（学生）：早餐/上课/午餐/下午课/晚餐运动/晚自习/夜间宿舍。
+func _weighted_kind() -> String:
+	var w: Dictionary = {}
+	if _hour >= 6.0 and _hour < 7.5:
+		w = {"canteen": 35, "teaching": 30, "dorm": 10, "plaza": 10, "track": 15}
+	elif _hour >= 7.5 and _hour < 11.5:
+		w = {"teaching": 42, "training": 20, "hall": 10, "plaza": 10, "track": 10, "canteen": 8}
+	elif _hour >= 11.5 and _hour < 13.5:
+		w = {"canteen": 45, "dorm": 15, "plaza": 20, "track": 10, "teaching": 10}
+	elif _hour >= 13.5 and _hour < 17.0:
+		w = {"teaching": 40, "training": 20, "track": 15, "hall": 10, "plaza": 10, "canteen": 5}
+	elif _hour >= 17.0 and _hour < 19.0:
+		w = {"canteen": 35, "track": 25, "plaza": 20, "dorm": 15, "hall": 5}
+	elif _hour >= 19.0 and _hour < 21.5:
+		w = {"teaching": 35, "plaza": 25, "dorm": 20, "track": 10, "canteen": 10}
+	else:
+		w = {"dorm": 55, "plaza": 20, "teaching": 10, "canteen": 5, "track": 10}
+	if _kind == KIND_COUPLE: # 情侣偏广场/操场/食堂，少回宿舍
+		for k in ["plaza", "track", "canteen"]:
+			if w.has(k):
+				w[k] = float(w[k]) * 1.8
+		if w.has("dorm"):
+			w["dorm"] = float(w["dorm"]) * 0.3
+	match _weather_name: # 雨雪户外目的地降权、室内升权
+		"rain", "storm":
+			for k in w.keys():
+				w[k] = float(w[k]) * (0.25 if k in ["plaza", "track"] else 1.5)
+		"snow":
+			for k in w.keys():
+				w[k] = float(w[k]) * (0.6 if k in ["plaza", "track"] else 1.25)
+	var total := 0.0
+	for k in w:
+		total += float(w[k])
+	var roll := _rng.randf() * total
+	for k in w:
+		roll -= float(w[k])
+		if roll <= 0.0:
+			return str(k)
+	return "plaza"
+
+## 室内人数（含在途进楼团体全员）：按决策者统计，团体以整组计，
+## 防多组同时进楼时成员未到而低估、峰值超封顶。
+func _indoor_count() -> int:
+	var count := 0
+	for k in _registry:
+		var n: Variant = _registry[k]
+		if not is_instance_valid(n) or not (n as NPC).visible:
+			continue
+		var npc := n as NPC
+		var leader := npc._leader()
+		if leader != null and leader.visible:
+			continue # 成员由组长代表计数
+		if npc._indoor or npc._dwell_indoor or npc._exiting:
+			count += maxi(1, npc._group_members().size())
+	return count
+
+## 沿路径转向跟随：右行偏移 + 分离避让 + 楼梯高度插值 + 到点推进。
+func _follow_path(dt: float, eff_speed: float) -> bool:
+	while _path_i < _path.size():
+		var target: Vector3 = _path[_path_i]
+		var to := target - position
+		to.y = 0.0
+		var dist := to.length()
+		var is_final := _path_i == _path.size() - 1
+		var seg_indoor := _indoor or _exiting or (_indoor_from >= 0 and _path_i > _indoor_from)
+		var reach := 0.35 if is_final else (0.30 if seg_indoor else _lane_offset + 0.30)
+		if dist > reach:
+			var dir := to / dist
+			var aim := target
+			if not seg_indoor and not is_final:
+				# 右行规则：对向人流自然错开（人行道/路边内）
+				var right := Vector3(-dir.z, 0, dir.x)
+				aim += right * _lane_offset * clampf(dist / 4.0, 0.35, 1.0)
+			var vel_dir := aim - position
+			vel_dir.y = 0.0
+			vel_dir = vel_dir.normalized()
+			var speed := eff_speed
+			if seg_indoor and absf(target.y - position.y) > 0.12:
+				speed *= 0.72 # 上下楼梯放慢
+			if is_final and dist < 1.2:
+				speed *= clampf(dist / 1.2, 0.35, 1.0) # 到达减速
+			var sep := _separation_velocity(false)
+			var vel := vel_dir * speed * _yield_factor + sep
+			var step := vel * dt
+			var max_step := eff_speed * 1.7 * dt
+			if step.length() > max_step:
+				step = step.normalized() * max_step
+			_apply_move(step, seg_indoor)
+			if seg_indoor:
+				var frac := clampf(step.length() / maxf(dist, 0.01), 0.0, 1.0)
+				position.y = lerpf(position.y, target.y, frac)
+			else:
+				position.y = 0.0
+			if vel.length() > 0.12:
+				rotation.y = lerp_angle(rotation.y, atan2(vel.x, vel.z), minf(1.0, dt * 7.0))
+			_move_speed = step.length() / maxf(dt, 0.001)
+			_anim_phase += step.length() * 3.4
+			return step.length() > 0.001
+		_path_i += 1
+	return false
+
+## 分离转向：空间哈希邻居（同组队形豁免）+ 玩家，半径内线性推开，
+## 防重叠穿人；室内强度减半防推穿墙。远处（>80m）跳过省性能。
+func _separation_velocity(_is_member: bool) -> Vector3:
+	if _dist_cam > 80.0:
+		return Vector3.ZERO
+	var radius := 1.55 if _weather_name == "snow" else 1.35
+	var push := Vector3.ZERO
+	_yield_factor = 1.0
+	var facing := Vector3(sin(rotation.y), 0, cos(rotation.y))
+	var cell := Vector2i(int(floor(position.x / 4.0)), int(floor(position.z / 4.0)))
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var bucket: Array = _spatial.get(Vector2i(cell.x + dx, cell.y + dz), [])
+			for n_v in bucket:
+				var n := n_v as NPC
+				if n == null or n == self or not is_instance_valid(n) or not n.visible:
+					continue
+				if _kind != KIND_SINGLE and n._leader_idx == _leader_idx:
+					continue # 同团体保持队形间距，不互相推
+				var diff := position - n.position
+				diff.y = 0.0
+				var d := diff.length()
+				if d > 0.001 and d < radius:
+					push += diff / d * (radius - d) * 2.4
+					if d < 1.05 and facing.dot(-diff / d) > 0.72:
+						_yield_factor = minf(_yield_factor, 0.35) # 对向来人减速让行
+				elif d <= 0.001:
+					push += Vector3(sin(float(_idx)), 0, cos(float(_idx))) * 1.1
+	if _player_pos != Vector3.INF:
+		var diff := position - _player_pos
+		diff.y = 0.0
+		var d := diff.length()
+		if d > 0.001 and d < 1.75:
+			push += diff / d * (1.75 - d) * 3.2 # 避让玩家更强
+			if d < 1.25 and facing.dot(-diff / d) > 0.72:
+				_yield_factor = minf(_yield_factor, 0.25)
+	if push.length() > 1.6:
+		push = push.normalized() * 1.6
+	return push * (0.25 if _indoor else 1.0)
+
+## 移动落点防穿楼：室外新位置比当前位置更深入楼体（外扩 0.3m）时
+## 沿轴滑动或停住（贴墙巡逻线被分离推挤也不进楼）；室内段钳制在
+## 所在建筑内缩 0.35m 范围内，防分离推穿外墙。
+func _apply_move(step: Vector3, indoor_seg: bool) -> void:
+	if indoor_seg:
+		position += step
+		for b_v in Campus.buildings():
+			var b: Dictionary = b_v
+			var hw := float(b["w"]) * 0.5
+			var hd := float(b["d"]) * 0.5
+			if absf(position.x - float(b["x"])) < hw \
+					and absf(position.z - float(b["z"])) < hd \
+					and position.y > 0.05:
+				position.x = clampf(position.x, float(b["x"]) - hw + 0.35,
+						float(b["x"]) + hw - 0.35)
+				position.z = clampf(position.z, float(b["z"]) - hd + 0.35,
+						float(b["z"]) + hd - 0.35)
+				break
+		return
+	var cur := Vector2(position.x, position.z)
+	var nxt := Vector2(position.x + step.x, position.z + step.z)
+	if _penetration(nxt) > maxf(_penetration(cur), 0.0) + 0.001:
+		if _penetration(Vector2(nxt.x, cur.y)) <= maxf(_penetration(cur), 0.0) + 0.001:
+			position.x = nxt.x
+			return
+		if _penetration(Vector2(cur.x, nxt.y)) <= maxf(_penetration(cur), 0.0) + 0.001:
+			position.z = nxt.y
+			return
+		return
+	position.x = nxt.x
+	position.z = nxt.y
+
+## 点深入建筑外扩盒的深度（>0 在内，越大越深）。
+func _penetration(p: Vector2) -> float:
+	var best := -999.0
+	for b_v in Campus.buildings():
+		var b: Dictionary = b_v
+		var dx := float(b["w"]) * 0.5 + 0.30 - absf(p.x - float(b["x"]))
+		var dz := float(b["d"]) * 0.5 + 0.30 - absf(p.y - float(b["z"]))
+		if dx > 0.0 and dz > 0.0:
+			best = maxf(best, minf(dx, dz))
+	return best
+
+## 诊断：当前行为状态（headless 校验/截图脚本用）。
+func brain_state() -> Dictionary:
+	var state := "patrol"
+	if _dwell_left > 0.0:
+		state = "dwell_indoor" if _dwell_indoor else "dwell"
+	elif _exiting:
+		state = "exiting"
+	elif not _path.is_empty():
+		state = "to_dest"
+	elif _group_stop_left > 0.0:
+		state = "chat_stop"
+	return {"idx": _idx, "state": state, "dest_kind": _dest_kind, "dest_name": _dest_name,
+		"indoor": _indoor, "arrivals": _arrivals, "path_points": maxi(0, _path.size() - _path_i),
+		"pos": position}
+
+## 强制前往某类目的地（诊断/测试；成员转发组长）。
+func force_destination(kind: String) -> void:
+	var leader := _leader()
+	if leader != null and leader.visible:
+		leader.force_destination(kind)
+		return
+	if _exiting:
+		_pending_force = kind
+		return
+	if _indoor and not _exit_path.is_empty():
+		_pending_force = kind # 先走出楼路径，出门后再前往
+		_dwell_left = 0.0
+		return
+	_path.clear()
+	_exit_path.clear()
+	_dwell_left = 0.0
+	_dwell_indoor = false
+	_exiting = false
+	_group_stop_left = 0.0
+	_pick_destination(kind)
+
+static func nav_audit() -> Dictionary:
+	return NPCNav.audit()
 
 # ---------------------------------------------------------------- 团体聊天
 
 func _update_group_chat(dt: float) -> void:
-	# 情侣偶尔停下聊天；同学组不停步
-	if _kind == KIND_COUPLE:
-		if _group_stop_left <= 0.0:
-			_next_stop_in -= dt
-			if _next_stop_in <= 0.0:
-				_group_stop_left = 5.0
-				_next_stop_in = 24.0 + float((_speech_count * 13 + _idx * 7) % 20)
+	# 团体途中偶尔停下成圈聊天再出发（情侣/同学/老师组皆然）；
+	# 室内、楼梯、雨天无伞赶路时不停，目的地停留期间聊得更勤。
+	var can_stop := not _indoor and _dwell_left <= 0.0 and not _paused \
+			and not ((_weather_name == "rain" or _weather_name == "storm") \
+			and not _has_umbrella and not _covered_by_partner)
+	if can_stop and _group_stop_left <= 0.0:
+		_next_stop_in -= dt
+		if _next_stop_in <= 0.0:
+			_group_stop_left = 5.0 if _kind == KIND_COUPLE else 7.0
+			_next_stop_in = 26.0 + float((_speech_count * 13 + _idx * 7) % 24)
 	if _dist_cam > 32.0:
 		return # 远处不聊，省气泡更新
 	_chat_timer -= dt
 	if _chat_timer > 0.0:
 		return
-	_chat_timer = 2.3 if _group_stop_left > 0.0 else 3.4
+	_chat_timer = 2.3 if (_group_stop_left > 0.0 or _dwell_left > 0.0) else 3.4
 	var members := _group_members()
 	if members.size() < 2:
 		return
@@ -1164,13 +1651,13 @@ func _pose(dt: float, moving: bool, eff_speed: float) -> void:
 			if moving:
 				if eff_speed > 1.9:
 					_play_anim("Jog_Fwd")
-					_anim_player.speed_scale = clampf(eff_speed / 2.6, 0.8, 1.4)
+					_anim_player.speed_scale = clampf(eff_speed / 3.06, 0.7, 1.4) # Jog 自然速度
 				elif _role == ROLE_TEACHER:
 					_play_anim("Walk_Formal")
-					_anim_player.speed_scale = clampf(eff_speed / 1.3, 0.75, 1.35)
+					_anim_player.speed_scale = clampf(eff_speed / 1.19, 0.7, 1.5) # Walk_Formal 自然速度
 				else:
 					_play_anim("Walk")
-					_anim_player.speed_scale = clampf(eff_speed / 1.35, 0.75, 1.5)
+					_anim_player.speed_scale = clampf(eff_speed / 1.19, 0.7, 1.6) # Walk 自然速度
 			else:
 				_play_anim(_idle_anim())
 				_anim_player.speed_scale = 1.0
@@ -1219,6 +1706,11 @@ func _ensure_manager() -> void:
 ## 天气变化时由 AnimalManager 调用全体刷新（也可单独调）。
 func _refresh_umbrella() -> void:
 	var want := false
+	if _indoor:
+		_umbrella_up = false
+		if _umbrella != null:
+			_umbrella.visible = false
+		return
 	if (_weather_name == "rain" or _weather_name == "storm") and _has_umbrella \
 			and not _covered_by_partner:
 		want = true
@@ -1248,7 +1740,7 @@ func _build_umbrella() -> void:
 	canopy_mesh.radial_segments = 12
 	_umbrella_canopy = MeshInstance3D.new()
 	_umbrella_canopy.mesh = canopy_mesh
-	_umbrella_canopy.material_override = _mat(color, 0.55) # 伞面湿润微光泽
+	_umbrella_canopy.material_override = _mat(color, 0.55, 0.0, 0.55) # 伞面湿润微光泽
 	_umbrella_canopy.position.y = 2.07
 	_umbrella_canopy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	_umbrella.add_child(_umbrella_canopy)
@@ -1259,11 +1751,11 @@ func _build_umbrella() -> void:
 	pole_mesh.radial_segments = 6
 	var pole := MeshInstance3D.new()
 	pole.mesh = pole_mesh
-	pole.material_override = _mat(Color.html("#3a3f47"), 0.45) # 金属伞杆
+	pole.material_override = _mat(Color.html("#3a3f47"), 0.42, 0.75, 0.65) # 金属伞杆
 	pole.position.y = 1.52
 	_umbrella.add_child(pole)
 	_part(_umbrella, _shared_box(), Vector3(0, 0.94, 0.035), Vector3(0.03, 0.03, 0.10),
-		Color.html("#3a3f47")) # 弯柄
+		Color.html("#26282c"), false, 0.90) # 弯柄橡胶握把
 	_umbrella.rotation.x = 0.06 # 微微前倾挡雨
 	add_child(_umbrella)
 
@@ -1344,8 +1836,11 @@ class AnimalManager:
 	var _animals: Array = [] # Dictionary 列表
 	var _poll: float = 0.0
 	var _weather_node: Node
+	var _player_node: Node3D
+	var _spatial_timer: float = 0.0
 
 	func _ready() -> void:
+		NPCNav.ensure_built() # 路网在加载期构建，首个 NPC 决策不卡帧
 		_build_animals()
 		_find_weather()
 		_apply_counts()
@@ -1382,6 +1877,33 @@ class AnimalManager:
 			night = float(_weather_node.get("time_sky_dark"))
 		NPC._refresh_contact_alpha(NPC._weather_name, night)
 
+	## 时段/玩家位置轮询（只读 main._hour 与 Player 节点，不改其接口）。
+	func _poll_context() -> void:
+		var parent := get_parent()
+		if parent == null:
+			return
+		var h: Variant = parent.get("_hour")
+		if h != null:
+			NPC._hour = float(h)
+		if _player_node == null or not is_instance_valid(_player_node):
+			_player_node = parent.get_node_or_null("Player") as Node3D
+		NPC._player_pos = _player_node.global_position if _player_node != null else Vector3.INF
+
+	## 分离避让空间哈希（4m 格，4Hz 重建；邻居位置读实时值）。
+	func _rebuild_spatial() -> void:
+		var grid: Dictionary = {}
+		for k in NPC._registry:
+			var n: Variant = NPC._registry[k]
+			if not is_instance_valid(n) or not (n as NPC).visible:
+				continue
+			var npc := n as NPC
+			var key := Vector2i(int(floor(npc.position.x / 4.0)),
+					int(floor(npc.position.z / 4.0)))
+			if not grid.has(key):
+				grid[key] = []
+			(grid[key] as Array).append(npc)
+		NPC._spatial = grid
+
 	func _visible_npc_count() -> int:
 		var count := 0
 		for k in NPC._registry:
@@ -1407,6 +1929,12 @@ class AnimalManager:
 			(a["node"] as Node3D).visible = seen[kind] <= int(want[kind])
 
 	func _process(delta: float) -> void:
+		NPC._paths_this_frame = 0 # 寻路分帧限额每帧重置（上限 2 次/帧）
+		_spatial_timer -= delta
+		if _spatial_timer <= 0.0:
+			_spatial_timer = 0.25
+			_rebuild_spatial()
+			_poll_context()
 		_poll -= delta
 		if _poll <= 0.0:
 			_poll = 0.7
@@ -1446,6 +1974,11 @@ class AnimalManager:
 		_add_ground("dog", [Vector3(160, 0, 18), Vector3(144, 0, -12), Vector3(114, 0, -12),
 			Vector3(98, 0, 18), Vector3(98, 0, 76), Vector3(114, 0, 106),
 			Vector3(144, 0, 106), Vector3(160, 0, 76)], 2.8, Color.html("#e2ddd2"))
+		# 躲雨点：猫去食堂/宿舍门廊下，狗去看台边；晒太阳点为路线起点空地
+		var shelters: Array[Vector3] = [Vector3(-76, 0, -116.6), Vector3(6, 0, -123.6),
+			Vector3(84, 0, -123.6), Vector3(168, 0, 47), Vector3(168, 0, 60)]
+		for i in mini(shelters.size(), _animals.size()):
+			_animals[i]["shelter"] = shelters[i]
 		# 鸟：中央广场树梢栖点间飞落
 		var perches: Array[Vector3] = [Vector3(-64, 4.6, 30), Vector3(-28, 5.2, 44),
 			Vector3(-64, 4.3, 70), Vector3(-28, 4.9, 86), Vector3(-46, 5.6, 58),
@@ -1453,13 +1986,14 @@ class AnimalManager:
 		for i in 6:
 			_add_bird(perches, i)
 
+	## G5 动物材质分区：毛发/羽毛哑光（rough 0.95），喙等角质件传低值。
 	func _animal_part(parent: Node3D, pos: Vector3, size: Vector3, color: Color,
-			sphere: bool = false) -> MeshInstance3D:
+			sphere: bool = false, roughness: float = 0.95) -> MeshInstance3D:
 		var mi := MeshInstance3D.new()
 		mi.mesh = NPC._shared_sphere() if sphere else NPC._shared_box()
 		mi.position = pos
 		mi.scale = size
-		mi.material_override = NPC._mat(color)
+		mi.material_override = NPC._mat(color, roughness, 0.0, 0.30)
 		parent.add_child(mi)
 		return mi
 
@@ -1504,13 +2038,22 @@ class AnimalManager:
 		_animal_part(tail, Vector3(0, 0.10, -0.08),
 			Vector3(0.04, 0.30, 0.04) if is_cat else Vector3(0.05, 0.34, 0.05), color)
 		tail.rotation.x = -0.7 if is_cat else -0.9
+		# G5 猫狗接触暗角（与人物/载具同法），强度随天气/夜晚刷新
+		var contact := EBike._make_contact(
+				Vector2(0.45, 0.78) if is_cat else Vector2(0.68, 1.08), 0.26)
+		(contact[0] as MeshInstance3D).position.y = 0.03
+		node.add_child(contact[0])
 		var bubble := NPC._make_bubble(Vector3(0, 0.85 if is_cat else 1.05, 0), 0.0026)
 		node.add_child(bubble)
 		node.position = route[0]
 		_animals.append({"kind": kind, "node": node, "body": body, "legs": legs,
 			"tail": tail, "route": route, "target": 1, "speed": speed,
 			"phase": randf() * 6.28, "rest": 0.0, "bubble": bubble,
-			"bubble_left": 0.0, "cool": 0.0})
+			"bubble_left": 0.0, "cool": 0.0, "contact_mat": contact[1],
+			"leg_len": 0.24 if is_cat else 0.36,
+			"leg_amp": 0.55 if is_cat else 0.50,
+			"mode": "wander", "shelter": Vector3.INF, "sun": route[0],
+			"sniff": 0.0})
 
 	func _add_bird(perches: Array, slot: int) -> void:
 		var node := Node3D.new()
@@ -1522,7 +2065,7 @@ class AnimalManager:
 		_animal_part(node, Vector3.ZERO, Vector3(0.13, 0.12, 0.24), color, true)
 		_animal_part(node, Vector3(0, 0.045, 0.14), Vector3(0.10, 0.10, 0.10), color, true)
 		_animal_part(node, Vector3(0, 0.03, 0.22), Vector3(0.035, 0.03, 0.08),
-			Color.html("#e0a824")) # 喙
+			Color.html("#e0a824"), false, 0.50) # 喙角质微光泽
 		_animal_part(node, Vector3(0, 0.01, -0.17), Vector3(0.09, 0.02, 0.14),
 			color.darkened(0.2)) # 尾羽
 		var wings: Array = []
@@ -1539,12 +2082,15 @@ class AnimalManager:
 		_animals.append({"kind": "bird", "node": node, "wings": wings,
 			"perches": perches, "at": slot % perches.size(), "to": -1,
 			"t": 0.0, "wait": 2.0 + float(slot) * 1.7, "from": start,
-			"phase": randf() * 6.28})
+			"phase": randf() * 6.28, "state": "perch", "dest": start,
+			"peck": 0.0})
 
 	# ---- 更新 ----
 	func _update_ground_animal(a: Dictionary, delta: float, cam_pos: Vector3) -> void:
 		var node := a["node"] as Node3D
 		var bubble := a["bubble"] as Label3D
+		var is_cat: bool = a["kind"] == "cat"
+		var raining := NPC._weather_name == "rain" or NPC._weather_name == "storm"
 		a["cool"] = maxf(0.0, float(a["cool"]) - delta)
 		if float(a["bubble_left"]) > 0.0:
 			a["bubble_left"] = float(a["bubble_left"]) - delta
@@ -1552,14 +2098,36 @@ class AnimalManager:
 				and node.global_position.distance_to(cam_pos) <= 18.0
 		# 靠近互动气泡
 		if float(a["cool"]) <= 0.0 and node.global_position.distance_to(cam_pos) < 4.0:
-			bubble.text = "喵~ 摸摸我" if a["kind"] == "cat" else "汪！一起跑吗"
+			bubble.text = "喵~ 摸摸我" if is_cat else "汪！一起跑吗"
 			a["bubble_left"] = 2.6
 			a["cool"] = 14.0
 			bubble.visible = true
-			if a["kind"] == "cat":
+			if is_cat:
 				a["rest"] = 2.6 # 猫停下蹭人
+		# 天气行为：雨天去门廊/看台下躲雨，晴天猫去空地晒太阳侧躺
+		var mode := str(a["mode"])
+		if raining and mode != "shelter":
+			a["mode"] = "shelter"
+			a["rest"] = 0.0
+			mode = "shelter"
+		elif not raining and mode == "shelter":
+			a["mode"] = "wander"
+			mode = "wander"
 		var moving := false
-		if float(a["rest"]) > 0.0:
+		var speed := float(a["speed"])
+		if mode == "shelter":
+			var shelter: Vector3 = a["shelter"]
+			var to_s := shelter - node.position
+			to_s.y = 0.0
+			if to_s.length() > 0.4:
+				var dir_s := to_s.normalized()
+				node.rotation.y = lerp_angle(node.rotation.y, atan2(dir_s.x, dir_s.z),
+						minf(1.0, delta * 6.0))
+				node.position += dir_s * minf(to_s.length(), speed * 1.6 * delta)
+				moving = true
+			else:
+				a["rest"] = maxf(float(a["rest"]), 1.0) # 门廊下舔毛躲雨
+		elif float(a["rest"]) > 0.0:
 			a["rest"] = float(a["rest"]) - delta
 		else:
 			var route: Array = a["route"]
@@ -1569,49 +2137,105 @@ class AnimalManager:
 			var dist := to.length()
 			if dist < 0.15:
 				a["target"] = (int(a["target"]) + 1) % route.size()
-				if a["kind"] == "cat" and randf() < 0.35:
+				if is_cat and NPC._weather_name == "sunny" and randf() < 0.45:
+					a["rest"] = randf_range(6.0, 12.0) # 晴天晒太阳久躺
+					a["mode"] = "sunbathe"
+				elif is_cat and randf() < 0.35:
 					a["rest"] = randf_range(2.0, 5.0) # 猫走走停停
+				elif not is_cat and randf() < 0.4:
+					a["rest"] = randf_range(2.0, 4.0) # 狗停下嗅闻
+					a["sniff"] = float(a["rest"])
 			else:
 				var dir := to / dist
 				node.rotation.y = lerp_angle(node.rotation.y, atan2(dir.x, dir.z),
-					minf(1.0, delta * 6.0))
-				node.position += dir * minf(dist, float(a["speed"]) * delta)
-				node.position.y = 0.0
+						minf(1.0, delta * 6.0))
+				var sp := speed * (0.85 if NPC._weather_name == "snow" else 1.0)
+				node.position += dir * minf(dist, sp * delta)
 				moving = true
-		a["phase"] = float(a["phase"]) + delta * (9.0 if a["kind"] == "dog" else 7.0) \
-			* (1.0 if moving else 0.25)
+				a["mode"] = "wander"
+		# 晒太阳侧躺/嗅闻低头姿态（身体节点旋转插值）
+		var body := a["body"] as Node3D
+		var want_roll := 0.85 if (is_cat and str(a["mode"]) == "sunbathe"
+				and float(a["rest"]) > 0.0) else 0.0
+		body.rotation.z = lerpf(body.rotation.z, want_roll, minf(1.0, delta * 3.0))
+		var want_pitch := 0.38 if (not is_cat and float(a["rest"]) > 0.0
+				and mode != "shelter") else 0.0
+		body.rotation.x = lerpf(body.rotation.x, want_pitch, minf(1.0, delta * 4.0))
+		if float(a["rest"]) <= 0.0 and str(a["mode"]) == "sunbathe":
+			a["mode"] = "wander"
+		# v0.2.1 猫狗贴视觉地面（跑道 0.20/广场 0.21 等薄板顶面）
+		node.position.y = Campus.ground_visual_offset(node.position.x, node.position.z)
+		# G5 步频与地面速度同步：支撑相脚平均后扫速度=地面速度，
+		# omega = v*pi/(2*L*sin(amp))；狗跑封顶 14rad/s 防视觉糊成一团
+		# （封顶时仍有残余滑步，程序化小动物取舍，如实标注）。
+		var omega := clampf(speed * PI
+				/ (2.0 * float(a["leg_len"]) * sin(float(a["leg_amp"]))), 2.0, 14.0)
+		a["phase"] = float(a["phase"]) + delta * omega * (1.0 if moving else 0.25)
 		var phase := float(a["phase"])
 		var legs: Array = a["legs"]
 		for i in legs.size():
 			(legs[i] as Node3D).rotation.x = sin(phase + (PI if i % 2 == 0 else 0.0)) \
-				* (0.55 if moving else 0.0)
-		(a["body"] as Node3D).position.y = absf(sin(phase)) * (0.03 if moving else 0.004)
-		(a["tail"] as Node3D).rotation.z = sin(phase * 1.6) * (0.5 if a["kind"] == "dog" else 0.25)
+				* (float(a["leg_amp"]) if moving else 0.0)
+		(a["contact_mat"] as StandardMaterial3D).albedo_color.a = \
+				NPC._contact_base_alpha * 0.85
+		body.position.y = absf(sin(phase)) * (0.03 if moving else 0.004)
+		(a["tail"] as Node3D).rotation.z = sin(phase * 1.6) * (0.5 if not is_cat else 0.25)
 
+	## 鸟：树梢栖息 <-> 飞落广场地面啄食/跳步；雨天飞到建筑檐下栖点
+	## 久等、飞行加快，雪天少飞。飞行弧线+扇翅，落地收翅啄食点头。
 	func _update_bird(a: Dictionary, delta: float) -> void:
 		var node := a["node"] as Node3D
 		var wings: Array = a["wings"]
+		var raining := NPC._weather_name == "rain" or NPC._weather_name == "storm"
 		a["phase"] = float(a["phase"]) + delta * 16.0
-		if int(a["to"]) < 0: # 栖息
-			a["wait"] = float(a["wait"]) - delta
+		var state := str(a["state"])
+		if state == "perch" or state == "ground":
 			for i in wings.size():
 				(wings[i] as Node3D).rotation.z = (-1.0 if i == 0 else 1.0) * 0.55
-			node.rotation.y += sin(float(a["phase"]) * 0.14) * delta * 0.6
-			if float(a["wait"]) <= 0.0:
-				var perches: Array = a["perches"]
+			if state == "ground":
+				# 地面啄食：低头点头 + 小跳步换位
+				a["peck"] = float(a["peck"]) + delta * 7.0
+				node.rotation.x = maxf(0.0, sin(float(a["peck"]))) * 0.55
+				if randf() < delta * 0.35:
+					var hop := Vector3(randf_range(-1.2, 1.2), 0, randf_range(-1.2, 1.2))
+					node.position += hop
+					node.position.y = Campus.ground_visual_offset(
+							node.position.x, node.position.z) + 0.06
+					node.rotation.y = atan2(hop.x, hop.z)
+			else:
+				node.rotation.x = 0.0
+				node.rotation.y += sin(float(a["phase"]) * 0.14) * delta * 0.6
+			a["wait"] = float(a["wait"]) - delta
+			if float(a["wait"]) > 0.0:
+				return
+			# 选下一个落点：雨天檐下、晴天三成落地面啄食、其余换树梢
+			var perches: Array = a["perches"]
+			if raining:
+				var eaves: Array[Vector3] = [Vector3(-46, 3.6, 20.2), Vector3(33, 3.6, 18.8),
+					Vector3(-76, 3.6, -116.8), Vector3(6, 3.6, -123.8)]
+				a["dest"] = eaves[randi() % eaves.size()]
+				a["state"] = "fly"
+			elif state == "perch" and randf() < 0.35:
+				a["dest"] = Vector3(randf_range(-62.0, -30.0),
+						Campus.ground_visual_offset(-46.0, 58.0) + 0.06,
+						randf_range(30.0, 92.0))
+				a["state"] = "fly_ground"
+			else:
 				var nxt := randi() % perches.size()
 				if nxt == int(a["at"]):
 					nxt = (nxt + 1) % perches.size()
-				a["to"] = nxt
-				a["t"] = 0.0
-				a["from"] = node.position
+				a["at"] = nxt
+				a["dest"] = perches[nxt]
+				a["state"] = "fly"
+			a["t"] = 0.0
+			a["from"] = node.position
 			return
-		# 飞行：弧线飞向目标栖点，扇翅
-		var perches: Array = a["perches"]
-		var dest: Vector3 = perches[int(a["to"])]
+		# 飞行：弧线飞向落点，扇翅；雨天加快
+		var dest: Vector3 = a["dest"]
 		var from: Vector3 = a["from"]
 		var dist := from.distance_to(dest)
-		a["t"] = float(a["t"]) + delta * 5.5 / maxf(dist, 1.0)
+		var fly_speed := 7.5 if raining else 5.5
+		a["t"] = float(a["t"]) + delta * fly_speed / maxf(dist, 1.0)
 		var t := clampf(float(a["t"]), 0.0, 1.0)
 		var pos := from.lerp(dest, t)
 		pos.y += sin(t * PI) * 2.2
@@ -1619,13 +2243,19 @@ class AnimalManager:
 		dir.y = 0.0
 		if dir.length() > 0.1:
 			node.rotation.y = lerp_angle(node.rotation.y, atan2(dir.x, dir.z),
-				minf(1.0, delta * 5.0))
+					minf(1.0, delta * 5.0))
+		node.rotation.x = lerpf(node.rotation.x, 0.0, minf(1.0, delta * 6.0))
 		node.position = pos
 		var flap := sin(float(a["phase"])) * 0.85
 		(wings[0] as Node3D).rotation.z = -flap
 		(wings[1] as Node3D).rotation.z = flap
 		if t >= 1.0:
-			a["at"] = a["to"]
-			a["to"] = -1
-			a["wait"] = randf_range(3.5, 9.0)
 			node.position = dest
+			if state == "fly_ground":
+				a["state"] = "ground"
+				a["wait"] = randf_range(5.0, 10.0)
+			else:
+				a["state"] = "perch"
+				a["wait"] = randf_range(10.0, 20.0) if raining else \
+						(randf_range(8.0, 16.0) if NPC._weather_name == "snow"
+						else randf_range(3.5, 9.0))

@@ -36,6 +36,16 @@ extends Node3D
 ##
 ## 3D 音效听者：无 AudioListener3D 时 Godot 默认用当前 Camera3D 作听者，
 ## 本项目第三/第一人称相机即听者，无需额外节点。
+##
+## 生命周期（v0.2.1 切后台黑屏/进程被杀恢复）：LifecycleManager 在
+## PAUSED/FOCUS_OUT 调 suspend_for_background()、RESUMED/FOCUS_IN 调
+## resume_from_background()。暂停时停掉一次性音效池、循环层（环境音/载具/
+## 雨雪）stream_paused 冻结，_process 淡入淡出与 play() 一并冻结，防止
+## 失焦（通知栏/分屏，SceneTree 未暂停）时后台继续出声或新起循环音；
+## 恢复时只解冻循环层，增益目标由 _process 按当前环境重新淡入淡出收敛。
+## 与 SceneTree.paused 的关系：官方文档 pausing_games 称暂停时音频节点
+## 自动暂停、恢复自动继续，故整树暂停时本接口是双保险；失焦未暂停整树
+## 时本接口是唯一防线。两接口幂等，重复调用返回 false 不重复动作。
 
 signal volume_changed(master: float, sfx: float, ambient: float, muted: bool)
 signal ambient_changed(zone: String)
@@ -149,6 +159,7 @@ var _last_footstep_msec: int = 0
 var _warned: Dictionary = {}
 var _loading_cfg: bool = false
 var _ready_done: bool = false
+var _lifecycle_suspended: bool = false # 切后台/失焦冻结中（见 suspend_for_background）
 
 
 func _ready() -> void:
@@ -191,6 +202,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if _lifecycle_suspended:
+		return # 后台/失焦冻结：不淡入淡出、不新起循环音，恢复后按目标增益收敛
 	if _save_timer > 0.0:
 		_save_timer -= delta
 		if _save_timer <= 0.0:
@@ -238,6 +251,8 @@ func _process(delta: float) -> void:
 ## sound_name 见 SOUND_NAMES（另支持 ALIASES 别名）。未知名称返回 false。
 func play(sound_name: String, pos: Variant = null, volume_db: float = 0.0,
 		pitch: float = 1.0) -> bool:
+	if _lifecycle_suspended:
+		return false # 后台/失焦期间一次性音效直接丢弃，不排队到恢复时爆音
 	var name := _canonical(sound_name)
 	if name.is_empty():
 		_warn_once("unknown:" + sound_name, "未知音效名: " + sound_name)
@@ -287,6 +302,46 @@ func stop_all_sfx() -> void:
 		_vehicle_target[kind] = 0.0
 
 
+# ---------------------------------------------------------------- 生命周期
+## 切后台/失焦冻结（LifecycleManager 在 PAUSED/FOCUS_OUT 调用，幂等）。
+## 一次性音效池直接 stop：脚步/雷声这类短音暂停后在恢复时续播只会
+## 显得错位，不如丢弃；循环层（环境音/雨雪/载具）stream_paused 冻结
+## 播放头，恢复后无缝续播且增益仍由 _process 淡入淡出收敛。
+## 返回 true = 本次真正冻结；已冻结时返回 false。
+func suspend_for_background() -> bool:
+	if _lifecycle_suspended:
+		return false
+	_lifecycle_suspended = true
+	for p in _pool_2d:
+		p.stop()
+	for p3 in _pool_3d:
+		p3.stop()
+	for layer: String in _ambient_players.keys():
+		(_ambient_players[layer] as AudioStreamPlayer).stream_paused = true
+	for kind: String in _vehicle_players.keys():
+		(_vehicle_players[kind] as AudioStreamPlayer).stream_paused = true
+	return true
+
+
+## 回前台解冻（RESUMED/FOCUS_IN 调用，幂等）。只解 stream_paused，
+## 不改任何目标增益/音量设置；_process 下一帧起按当前环境判定淡入淡出，
+## 目标为 0 的层会被正常 stop，不会因为解冻而误响。
+## 返回 true = 本次真正解冻；未冻结时返回 false。
+func resume_from_background() -> bool:
+	if not _lifecycle_suspended:
+		return false
+	_lifecycle_suspended = false
+	for layer: String in _ambient_players.keys():
+		(_ambient_players[layer] as AudioStreamPlayer).stream_paused = false
+	for kind: String in _vehicle_players.keys():
+		(_vehicle_players[kind] as AudioStreamPlayer).stream_paused = false
+	return true
+
+
+func is_lifecycle_suspended() -> bool:
+	return _lifecycle_suspended
+
+
 # ---------------------------------------------------------------- 触发接口
 ## 脚步声。surface: indoor/concrete/tile/wood -> 室内版；
 ## outdoor/grass/road/track/plaza -> 室外版。带 0.11s 节流防连发叠音。
@@ -302,7 +357,19 @@ func footstep(surface: String = "outdoor", pos: Variant = null) -> void:
 
 
 func ui_click() -> void:
-	play("ui_click", null, 0.0, randf_range(0.97, 1.03))
+	if not _lifecycle_suspended:
+		play("ui_click", null, 0.0, randf_range(0.97, 1.03))
+		return
+	# 主界面/暂停菜单借 suspend 冻结环境音时 UI 点击仍要响（前台交互）；
+	# 真后台时进程被系统挂起、不会有点击，故绕过冻结标志直接播池内短音。
+	var stream := _get_stream("ui_click")
+	if stream == null:
+		return
+	var player := _next_2d()
+	player.stream = stream
+	player.volume_db = float(SOUND_GAIN_DB.get("ui_click", 0.0))
+	player.pitch_scale = randf_range(0.97, 1.03)
+	player.play()
 
 
 func jump() -> void:

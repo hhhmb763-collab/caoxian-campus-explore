@@ -7,11 +7,11 @@ extends CharacterBody3D
 ## 主角 v0.1.2 起为真实比例人物（Quaternius Universal Base Characters 男版
 ## 高清网格 14.3k 面 + 1024 校服贴图 + UAL1 共享动画库 Walk/Jog/Sprint/Idle/
 ## Jump，CC0 见 assets/models/LICENSE-quaternius.txt；头发+真实比例书包
-## 与 NPC 同建模/同绑 spine_03 骨骼+弹簧次级晃动，配色随校服区分主角）；
+## 与 NPC 同建模/同绑 spine_02 骨骼+弹簧次级晃动，配色随校服区分主角）；
 ## ProjectSettings "characters/model"="q" 时回滚 Kenney Q 版（重启
 ## 生效）。第一人称隐藏主角。模型加载失败回退程序化摆臂摆腿盒子人。
-## G6 高画质配合（v0.2.0）：校服材质 PBR 化（由 1024 贴图颜色分类生成
-## 256² 粗糙度贴图：皮肤约 0.52/布料约 0.84~0.92/深色约 0.78，头发 0.48，
+## G5 半写实（v0.2.1）：校服材质 PBR 分区（由 1024 贴图颜色分类生成
+## 256² 粗糙度贴图：皮肤 0.58 不油光/布料 0.86~0.93/深色 0.80，头发 0.52，
 ## 雨天乘 0.78 变湿）；脚下接触暗角圆盘（径向渐变，双渲染器通用，补无
 ## SSAO），第一人称/驾驶（整节点隐藏）不显示，跳跃/飞行按离地高渐隐且
 ## 圆盘留在地面，雨/夜降低强度（读 Weather 节点 current/time_sky_dark）。
@@ -19,6 +19,15 @@ extends CharacterBody3D
 ## 约 0.05m、Sprint 蹬地约 0.10m（动画根骨骼下沉），胶囊底部与原点齐平
 ## 本身无误，故模型整体抬升 MODEL_FOOT_Y、疾跑再平滑附加抬升，脚底贴地
 ## 且不改已校准的楼梯/门洞碰撞。NPC 同法（npc.gd 按性别/缩放）。
+## 脚陷地修复（v0.2.1）：真机 (-39,129) 路面鞋底仍陷约 14cm，根因不在
+## 模型校准（骨骼量测 ball 骨最低点 Idle/Walk/Jog 约 +0.015~+0.025m，
+## 鞋底约齐原点 ±1cm），而在地面视觉薄板顶面高出碰撞面：铺装 0.06/
+## 道路 0.14/人行道 0.17/广场 0.18~0.24/停车场 0.16/跑道 0.20/
+## 足球场 0.30/篮球场 0.24，碰撞恒在基底 0。修法：campus.gd 登记
+## 薄板视觉偏移，_avatar 层按 Campus.ground_visual_offset() 平滑抬升
+## 贴视觉面，胶囊物理不动（楼梯/门洞/载具/打卡零影响）；室内地面
+## 饰面/地毯高出楼板碰撞 2~4.7cm（interior.gd），按 _indoor 另加
+## 小偏移补偿（首层 0.03/上层 0.012，房间与走廊取中，误差 ≤1.7cm）。
 ## set_third_person/set_uniform/set_indoor/set_backpack_suppressed 供集成方调。
 ## 集成方式：var p := Player.new(); add_child(p); p.setup(spawn, yaw_deg)
 ##           p.set_joystick(hud.joystick)（或 hud.bind_player(p) 自动接好）
@@ -78,6 +87,7 @@ var _jump_buffer: float = 0.0
 var _coyote: float = 0.0
 # 第三人称相机 + 主角外观
 var _spring: SpringArm3D
+var _spring_override: float = 0.0 # >0 时臂长固定（校验截图人物近景用，正常游戏恒 0）
 var _third_person: bool = true
 var _indoor: bool = false
 var _uniform: int = 0 # 0红白 1蓝黑
@@ -95,6 +105,7 @@ var _model_inst: Node3D
 var _model_scale: float = 1.0
 var _model_base_y: float = 0.0
 var _model_extra_y: float = 0.0 # 疾跑蹬地附加抬升（平滑）
+var _ground_offset: float = 0.0 # 地面视觉薄板抬升（_avatar 层，见文件头 v0.2.1）
 var _pack_base: Node3D
 var _pack_sway: Node3D
 var _pack_angle := Vector2.ZERO
@@ -119,7 +130,7 @@ var _contact_mat: StandardMaterial3D
 var _contact_ground_y: float = 0.0 # 最近落地地面高（跳跃时圆盘留地面）
 var _contact_poll: float = 0.0
 var _weather_node: Node
-var _contact_base_alpha: float = 0.36
+var _contact_base_alpha: float = 0.32
 static var _anim_library: AnimationLibrary # UAL1 瘦身共享库（与 NPC 同一份文件）
 static var _anim_tried: bool = false
 
@@ -176,8 +187,15 @@ func setup(spawn_pos: Vector3, yaw_deg: float) -> void:
 		camera.make_current()
 
 ## CR-22 传送:只移位置/朝向,不改出生点(掉出世界仍回开局出生点)。
+## 固定第三人称臂长（校验截图人物近景 2.1m）；传 0 恢复室内/室外自动臂长。
+func set_spring_length(length: float) -> void:
+	_spring_override = maxf(length, 0.0)
+	if _spring_override > 0.0 and _spring != null:
+		_spring.spring_length = _spring_override
+
 func teleport(pos: Vector3, yaw_deg: float) -> void:
 	global_position = pos
+	_snap_ground_offset()
 	_pack_prev_valid = false # 传送后书包弹簧不按跳变位移甩动
 	_contact_ground_y = pos.y
 	velocity = Vector3.ZERO
@@ -317,21 +335,21 @@ static func _roughness_texture(albedo: Texture2D, size: int) -> Texture2D:
 			var c := img.get_pixel(x, y)
 			var lum := c.r * 0.299 + c.g * 0.587 + c.b * 0.114
 			var sat := maxf(c.r, maxf(c.g, c.b)) - minf(c.r, minf(c.g, c.b))
-			var rough := 0.88
+			var rough := 0.90 # 布料默认哑光
 			if lum > 0.80:
-				rough = 0.80
+				rough = 0.82 # 白校服/白鞋
 			elif sat > 0.28:
-				rough = 0.84
+				rough = 0.86 # 红/蓝校服
 			elif lum < 0.18:
-				rough = 0.78
+				rough = 0.80 # 深色鞋裤
 			elif lum < 0.32 and sat < 0.10:
-				rough = 0.92
+				rough = 0.93 # 灰黑长裤最哑光
 			if c.r > 0.35 and c.r > c.g and c.g > c.b:
 				var gr := c.g / c.r
 				var br := c.b / c.r
 				var skin := smoothstep(0.44, 0.58, gr) * (1.0 - smoothstep(0.86, 0.96, gr)) \
 						* smoothstep(0.20, 0.34, br) * (1.0 - smoothstep(0.72, 0.86, br))
-				rough = lerpf(rough, 0.52, skin)
+				rough = lerpf(rough, 0.58, skin) # 皮肤自然不油光
 			out.set_pixel(x, y, Color(rough, rough, rough, 1.0))
 	out.generate_mipmaps()
 	return ImageTexture.create_from_image(out)
@@ -347,7 +365,7 @@ func _make_contact_disc() -> MeshInstance3D:
 			for x in 128:
 				var d := Vector2(float(x) - 63.5, float(y) - 63.5).length() / 63.5
 				var a := pow(clampf(1.0 - d, 0.0, 1.0), 1.7)
-				img.set_pixel(x, y, Color(0.02, 0.02, 0.03, a))
+				img.set_pixel(x, y, Color(0.030, 0.028, 0.025, a)) # 暖中性灰，防偏蓝
 		img.generate_mipmaps()
 		_contact_tex = ImageTexture.create_from_image(img)
 	_contact_mat = StandardMaterial3D.new()
@@ -367,13 +385,39 @@ func _make_contact_disc() -> MeshInstance3D:
 	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	return mi
 
+## 当前位置地面视觉偏移目标值：室外查 campus 薄板注册表，入口斜坡/
+## 建筑基座（碰撞面升至 0.35）随高度淡出防双抬；室内为饰面补偿。
+func _ground_offset_target() -> float:
+	if _indoor:
+		return 0.03 if global_position.y < 1.0 else 0.012
+	var off := Campus.ground_visual_offset(global_position.x, global_position.z)
+	return off * (1.0 - smoothstep(0.2, 0.4, global_position.y))
+
+func _snap_ground_offset() -> void:
+	_ground_offset = _ground_offset_target()
+	if _avatar != null:
+		_avatar.position.y = _ground_offset
+
+## 每帧平滑跟随目标偏移（跨薄板边缘约 0.1s 过渡，不跳变）；
+## 起跳/飞行上升期保持起跳时偏移，模型不相对胶囊下沉；下落近地
+## 提前对齐落点薄板，落地即贴面。
+func _update_ground_offset(delta: float) -> void:
+	var target := _ground_offset
+	if _indoor or is_on_floor() or (velocity.y <= 0.5 and global_position.y < 0.6):
+		target = _ground_offset_target()
+	if absf(target - _ground_offset) < 0.0005:
+		_ground_offset = target
+	else:
+		_ground_offset = lerpf(_ground_offset, target, 1.0 - exp(-14.0 * delta))
+	_avatar.position.y = _ground_offset
+
 ## 接触暗角每帧更新：第三人称才显示；落地记地面高，跳跃/飞行圆盘留地面
 ## 并按离地高渐隐（>2.5m 隐藏）；0.5s 轮询天气调强度与衣物湿润度。
 func _update_contact(delta: float) -> void:
 	if _contact == null:
 		return
 	if is_on_floor():
-		_contact_ground_y = global_position.y
+		_contact_ground_y = global_position.y + _ground_offset
 	_contact_poll -= delta
 	if _contact_poll <= 0.0:
 		_contact_poll = 0.5
@@ -383,13 +427,13 @@ func _update_contact(delta: float) -> void:
 		if _weather_node != null:
 			var wname := str(_weather_node.get("current"))
 			var night := clampf(float(_weather_node.get("time_sky_dark")), 0.0, 1.0)
-			var base := 0.36
+			var base := 0.32
 			match wname:
 				"cloudy": base = 0.32
 				"rain": base = 0.24
 				"storm": base = 0.22
 				"snow": base = 0.28
-			_contact_base_alpha = lerpf(base, 0.16, night)
+			_contact_base_alpha = lerpf(base, 0.14, night)
 			var factor := 1.0
 			if wname == "rain" or wname == "storm":
 				factor = 0.78
@@ -491,8 +535,8 @@ func _build_avatar_realistic() -> bool:
 		hair.position = Vector3(0, 0.13, -0.002)
 		var hair_mat := StandardMaterial3D.new()
 		hair_mat.albedo_color = Color.html("#1c150f")
-		hair_mat.roughness = 0.48 # G6 头发分区：比布料光滑，阳光/路灯下有发丝光泽
-		hair_mat.metallic_specular = 0.55
+		hair_mat.roughness = 0.52 # G5 头发分区：比布料光滑但不塑料反光
+		hair_mat.metallic_specular = 0.45
 		hair.material_override = hair_mat
 		attach.add_child(hair)
 	return true
@@ -549,7 +593,7 @@ func _backpack_colors(trim_only: bool) -> Array:
 		Color.html("#c8ccd2")]
 
 ## 与 NPC 同建模真实比例书包（部件表/合并网格复用 NPC 静态函数保证一致），
-## BoneAttachment3D 绑 spine_03 随走跑动画 + 弹簧次级晃动；主色独立网格
+## BoneAttachment3D 绑 spine_02 随走跑动画 + 弹簧次级晃动；主色独立网格
 ## 供换装改色，点缀网格换装时重建。Q 版绑 torso 骨且保持真实尺寸
 ## （旧版 0.62m 大盒已废弃），程序化回退挂前倾层。第一人称随主角隐藏，
 ## 驾驶坐姿由 set_backpack_suppressed/整节点隐藏防穿模。
@@ -557,8 +601,9 @@ func _build_accessories() -> void:
 	_backpack_mat = StandardMaterial3D.new()
 	_backpack_mat.albedo_color = Color.html("#8c2434") if _uniform == 0 \
 			else Color.html("#21395e")
-	_backpack_mat.roughness = 0.84
-	_backpack_mat.metallic_specular = 0.40
+	_backpack_mat.roughness = 0.88 # 书包尼龙布面
+	_backpack_mat.metallic_specular = 0.35
+	_backpack_mat.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
 	var top_root := Vector3(0, 1.36, -0.13)
 	_backpack_strap_depth = 0.245
 	if not _realistic and _skeleton != null: # Q 版厚躯干：包后移、肩带加长
@@ -584,8 +629,8 @@ func _build_accessories() -> void:
 	_backpack_trim_mi.mesh = NPC._backpack_mesh(parts, _backpack_colors(true))
 	var trim_mat := StandardMaterial3D.new()
 	trim_mat.vertex_color_use_as_albedo = true
-	trim_mat.roughness = 0.84
-	trim_mat.metallic_specular = 0.40
+	trim_mat.roughness = 0.88
+	trim_mat.metallic_specular = 0.35
 	_backpack_trim_mi.material_override = trim_mat
 	_pack_sway.add_child(_backpack_trim_mi)
 	_pack_base.visible = _third_person and not _backpack_suppressed
@@ -594,7 +639,9 @@ func _build_accessories() -> void:
 		return # 真实人物已有头发，不戴 Q 版大帽
 	var cap_mat := StandardMaterial3D.new()
 	cap_mat.albedo_color = Color.html("#173a6e")
-	cap_mat.roughness = 0.85
+	cap_mat.roughness = 0.88 # G5 帽布哑光
+	cap_mat.metallic_specular = 0.35
+	cap_mat.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
 	var cap := MeshInstance3D.new()
 	var cap_mesh := CylinderMesh.new()
 	cap_mesh.top_radius = 0.52 # Q版头宽约1.15m，帽子须盖住头顶
@@ -621,7 +668,7 @@ func _spine_base(top_root: Vector3) -> Node3D:
 	base.name = "BackpackBase"
 	if _skeleton != null:
 		var bone := -1
-		for bone_name in ["spine_03", "spine_02", "Chest", "chest", "Spine",
+		for bone_name in ["spine_02", "spine_03", "Chest", "chest", "Spine",
 				"spine_01", "torso"]:
 			bone = _skeleton.find_bone(bone_name)
 			if bone >= 0:
@@ -684,7 +731,7 @@ func _build_avatar_fallback() -> void:
 			Vector3(0, 1.08, 0), Vector3(0.44, 0.58, 0.26), top)
 	var head := _fallback_part(_avatar_tilt, Vector3(0, 1.55, 0),
 			Vector3(0.3, 0.32, 0.3), skin)
-	(head.material_override as StandardMaterial3D).roughness = 0.55
+	(head.material_override as StandardMaterial3D).roughness = 0.58 # G5 皮肤不油光
 	for side in [-1.0, 1.0]:
 		var tag := "l" if side < 0.0 else "r"
 		var arm := Node3D.new()
@@ -712,7 +759,10 @@ func _fallback_part(parent: Node3D, pos: Vector3, size: Vector3,
 	mi.mesh = bm
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
-	mat.roughness = 0.85
+	mat.roughness = 0.88 # G5 回退布料哑光
+	mat.metallic_specular = 0.35
+	mat.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
+	mat.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
 	mi.material_override = mat
 	mi.position = pos
 	parent.add_child(mi)
@@ -728,10 +778,12 @@ func _play_anim(anim_name: String) -> void:
 
 ## 主角动画/朝向/弹簧臂每帧更新（渲染帧，120 档下同样平滑）。
 func _process(delta: float) -> void:
+	_update_ground_offset(delta) # v0.2.1 脚贴视觉地面（第一人称也更新，切回即准）
 	_update_contact(delta) # G6 接触暗角（第一人称内部隐藏）
 	# 臂长平滑：室内目标更短；被墙/楼板顶住时按 hit length 收臂，
 	# 避免 SpringArm 每帧硬缩的抖动（楼梯间穿板配合修复）。
-	var base_len := SPRING_LENGTH_IN if _indoor else SPRING_LENGTH_OUT
+	var base_len := _spring_override if _spring_override > 0.0 \
+		else (SPRING_LENGTH_IN if _indoor else SPRING_LENGTH_OUT)
 	var hit_len := _spring.get_hit_length()
 	var target_len := base_len
 	if hit_len < _spring.spring_length - 0.3:
@@ -780,13 +832,15 @@ func _process(delta: float) -> void:
 				anim = "Jump"
 			elif h_speed > 6.2:
 				anim = "Sprint"
-				speed_scale = clampf(h_speed / 5.5, 0.9, 1.5)
-			elif h_speed > 2.4:
+				# G5 速度同步：Sprint 自然速度约 3.99m/s（脚骨极差量测），
+				# 8m/s 需约 2.0 倍速才不滑步（旧除数 5.5 滑步约 27%）
+				speed_scale = clampf(h_speed / 3.99, 0.9, 2.05)
+			elif h_speed > 1.9:
 				anim = "Jog_Fwd"
-				speed_scale = clampf(h_speed / 3.2, 0.85, 1.5)
+				speed_scale = clampf(h_speed / 3.06, 0.7, 1.6)
 			elif h_speed > 0.35:
 				anim = "Walk"
-				speed_scale = clampf(h_speed / 1.35, 0.6, 1.6)
+				speed_scale = clampf(h_speed / 1.19, 0.55, 1.65)
 		else:
 			if flying:
 				anim = "fall" if velocity.y < -1.0 else "jump"
@@ -802,7 +856,9 @@ func _process(delta: float) -> void:
 		_anim_player.speed_scale = speed_scale
 	else:
 		# 程序化回退摆臂摆腿：相位由距离驱动
-		_fallback_phase += h_speed * delta * 2.1
+		# G5 相位按距离驱动且与 NPC 程序化同系数 3.4rad/m（腿长约
+		# 0.82m/摆幅 0.6rad 时支撑脚后扫速度≈地面速度，防滑步）
+		_fallback_phase += h_speed * delta * 3.4
 		var swing := sin(_fallback_phase) * clampf(h_speed / WALK_SPEED, 0.0, 1.0) * 0.6
 		var air := not is_on_floor() or flying
 		(_fallback_limbs["leg_l"] as Node3D).rotation.x = 0.5 if air else swing
@@ -915,6 +971,7 @@ func _respawn() -> void:
 		fly_changed.emit(false)
 	_clear_input_state()
 	global_position = _spawn_pos
+	_snap_ground_offset()
 	_contact_ground_y = _spawn_pos.y
 	velocity = Vector3.ZERO
 	# 传送/重生是瞬移：重置物理插值，避免一帧拉丝（官方 Node 文档建议）

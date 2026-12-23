@@ -1,0 +1,15 @@
+{
+  "description": "曹县校园探索联机房间服务器（Cloudflare Workers + Durable Objects，纯 JS 无第三方运行时依赖）",
+  "devDependencies": {
+    "wrangler": "^4"
+  },
+  "name": "caoxian-campus-multiplayer",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "node --test"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

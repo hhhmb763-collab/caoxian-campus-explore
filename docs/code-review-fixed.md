@@ -61,3 +61,23 @@
 - 书包 Q 版固定：真实比例建模+BoneAttachment3D 绑 spine_03+弹簧次级晃动，行走位移实测非零（docs/hq_backpack.png），真机待测。
 - 脚陷地面：模型抬升 0.052m+疾跑附加，NPC 同步，鞋底量测 ±5mm（docs/hq_feet.png），真机待测。
 - CR-86 导入挂起：9 张 PBR 贴图改无损导入（compress/mode=0，与人物贴图一致，512²/256² 包体增量可控）；`docs/.gdignore` 使截图不再参与导入；导入缓存 key 升 v2 不回退旧 VRAM 缓存；Import 步骤加 10 分钟超时。验证：本地副本全量 import 12.4 秒完成（修复前 180 秒超时）；CI 双变体构建结果见 Release。
+
+## v0.2.1 修复（CR-87~CR-93，未发版，与半写实合并同一版本发布）
+
+- CR-87：新建 VehicleDriver（真实比例高清模型/校服/头发/书包绑 spine_03/Driving 与 Sitting_Idle/双臂两骨 IK 手握车把方向盘操纵杆总距杆/FP 真实手臂/加载失败回退真实比例程序化人）；汽车车窗镂空车体透窗见驾驶员、直升机座舱玻璃透明；载具文件 grep Q 版引用清零，备份目录不动。验证：副本 headless import+240 帧无脚本错误，Xvfb 10 机位摆拍目检；真机待测。
+- CR-88：MainMenu（大字游戏名/版本变体小字/开始设置关于/暂停继续设置返回主界面/关于介绍更新日志仓库链接）+ main 环绕镜头集成（场景树暂停、HUD 隐藏、返回键链、Esc 暂停）。验证：自测 25 项、截图 docs/v021_main_menu.png、v021_pause_menu.png；真机待测。
+- CR-89：LifecycleManager（PAUSED 整树暂停+FOCUS_OUT 存档冻结音频、回前台重申相机/VSync/帧率/环境+force_draw、看门狗防恢复信号丢失、session_state.cfg 原子写+校验和+24h 过期、干净退出标记区分被杀、生命周期日志事件）；main 恢复位置/人称/校服/天气/时段，驾驶飞行落地面重新上车。验证：自测 41 项；真机切后台/锁屏/分屏/划掉待测，标准/HQ 分别测。
+- CR-90：CompatibilityDiagnostics + 设置页诊断区（设备/系统/CPU/GPU 分档/内存/刷新率/变体渲染器/帧率档与实际 FPS/画质/版本，推荐装包与画质帧率，一键复制+上报日志中心）。验证：自测 36 项、截图 docs/v021_settings_diagnostics.png；真机 GPU 名/剪贴板/上报待测。
+- CR-91：TaskSystem+TaskPanel（8 类型随机池 6/同时接 3/难度三档/积分称号/导航开关/收集标记/打卡拍照联动/猫位置接口/tasks.cfg 持久化）。验证：自测 50 项+5 种子+30 批组合全不同、截图 docs/v021_task_panel.png；真机触屏待测。
+- CR-92：UpdateDownloader（四源 Range 探针、2/4/6 线程自适应、2MB 分片多源轮转、断点续传、失败重试换源、合并 SHA256、不支持 Range 回退单线程、进度速度剩余时间、切后台暂停续下）。验证：假服务器自测 17/17（多源/重定向/500 重试/取消续传偏移精确）；真实加速源 Range 与真机速度待测。
+- CR-93：campus.gd 登记地面薄板视觉偏移（120 矩形+4 圆），player/NPC/猫狗模型层平滑贴视觉面、接触暗角同步、标线减薄至顶面+6mm；胶囊物理零改动。settings.gd quality_user_set 标记+一次性迁移（旧自动迁高档、手动保留）。验证：量测 11 点偏移逐点相等、迁移 6 场景全过、截图 docs/v021_feet_road_jog.png；真机待测。已知残留：载具轮胎视觉陷薄板（汽车已有补偿、电车无）、主楼前台阶/减速带未登记，排半写实 G3/G5 一并处理。
+
+## v0.3.0 集成修复（CR-94~CR-99，2026-12-23）
+
+- CR-94：main `_setup_auto_quality()` 挂载控制器并 `setup(_settings, _apply_settings 回调)`；`_apply_settings` 中 QualityEnv 改传 `effective_tier()`。验证：回归脚本断言接线存在、四档切换+effective_tier 合法；自动档真机升降待测。
+- CR-95：MainMenu 新增 `multiplayer_requested` 信号与主界面/暂停「联机」按钮；main 挂载 MultiplayerPanel（远程玩家挂世界根、自己名牌挂玩家）、进房自动切游戏+toast 房间码、每帧上报位置/朝向/动画/驾驶坐姿（10Hz 限频、菜单暂停也上报静止位置）、模态互斥含面板打开/打字、返回键链先收面板、第一人称藏自己名牌、重连/加入/错误 toast 转发。验证：回归断言面板接线/打开/返回键/不在房上报无副作用/昵称校验；服务器单测 35/35、线上 /health 与 /api/status 200；双人真机同步待测。已知限制：载具本体不同步（远程见坐姿）。
+- CR-96：vegetation `queue_curb_run` 登记整段路缘矩形+顶面高度，Campus.build 末尾并入地面偏移注册表。验证：回归断言广场绿化带路缘点偏移 0.36、跑道 0.20、道路 0.14 逐点相等。
+- CR-97：删除操场侧条草地区，两端区收至 36×14（z±63）角点落内场胶囊内。验证：坐标核算（内场草 x±34、胶囊端圆心 z±42.5 r34）；截图复核见 docs/semi_after_playground.png。
+- CR-98：删除 `_lamp_mat` 声明与恒空分支，注释注明路灯归 weather 系统。
+- CR-99：人物 8 张 + wall_tile 2 张贴图 `mipmaps/generate=true`（保持 compress/mode=0 无损，与既有细节贴图一致）。验证：副本冷导入（删 .godot）28 秒完成无挂起（CR-86 为 ETC2 VRAM 编码挂起，本次不涉及）；真机远景观感待测。
+- 全量回归（集成组，Godot 4.4.1 headless 副本）：冷导入无脚本错误；回归脚本 22/22（主界面/自动画质/联机接线、路缘/跑道/道路偏移、移动物理、天气五档、画质四档、任务刷新、NPC 生成、电车/汽车/直升机驾驶、联机面板/昵称、更新检查器）。期间一次 headless dummy 渲染偶发 abort 未复现。真机未测项见 CHANGELOG v0.3.0 已知问题。

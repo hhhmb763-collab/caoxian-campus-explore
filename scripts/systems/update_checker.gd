@@ -1,10 +1,13 @@
 class_name UpdateChecker
 extends CanvasLayer
-## 游戏内更新检测（v0.1.2）：请求 GitHub Releases 最新版，有新版弹窗
-## 完整显示 Release 更新说明（可滚动）+ 版本号；「立即下载」优先加速源
-## gh-proxy.com → ghfast.top → mirror.ghproxy.com → 直连逐个 fallback，
-## 带进度/速度/取消；下载后按 Release 的 SHA256SUMS 校验，不一致自动
-## 换源重下；校验通过调起系统安装器（安卓 JavaClassWrapper +
+## 游戏内更新检测（v0.1.2，v0.2.1 多线程）：请求 GitHub Releases
+## 最新版，有新版弹窗完整显示 Release 更新说明（可滚动）+ 版本号；
+## 「立即下载」先走多线程分片（update_downloader.gd：四源并行探针
+## Range、2~6 线程多源并发分片、断点续传、取消保留断点），源不
+## 支持 Range/分片失败自动回退原单线程加速源链 gh-proxy.com →
+## ghfast.top → mirror.ghproxy.com → 直连逐个 fallback；带进度/
+## 速度/剩余时间/取消；下载后按 Release 的 SHA256SUMS 校验，
+## 不一致自动换源重下；校验通过调起系统安装器（安卓 JavaClassWrapper +
 ## AndroidRuntime + FileProvider，见 _install_apk 注释的导出配置需求）。
 ## 无网/失败：自动检查静默，手动检查弹窗提示。
 ## 双变体（v0.2.0，规划 §1）：Release 并列标准版（-arm64.apk）与高画质版
@@ -44,6 +47,7 @@ const DOWNLOAD_DIR := "user://updates"
 
 var _api_http: HTTPRequest
 var _dl_http: HTTPRequest
+var _downloader: UpdateDownloader
 var _overlay: ColorRect
 var _title: Label
 var _subtitle: Label
@@ -62,6 +66,9 @@ var _expected_sha256: String = ""
 var _sums_tried: bool = false
 var _download_path: String = ""
 var _cancelled: bool = false
+var _multi_tried: bool = false ## 本次下载是否已试过多线程（防回退循环）
+var _multi_active: bool = false ## 当前是否多线程下载中（进度口径切换）
+var _phase_text: String = "" ## 探针/合并阶段文案（空=显示进度数字）
 var _last_bytes: int = 0
 var _last_time: float = 0.0
 var _speed_bps: float = 0.0
@@ -83,6 +90,11 @@ func _ready() -> void:
 	_dl_http.use_threads = true
 	_dl_http.request_completed.connect(_on_download_completed)
 	add_child(_dl_http)
+	_downloader = UpdateDownloader.new()
+	_downloader.status_changed.connect(_on_downloader_status)
+	_downloader.download_completed.connect(_on_multi_completed)
+	_downloader.download_failed.connect(_on_multi_failed)
+	add_child(_downloader)
 	set_process(false)
 
 # ---------------------------------------------------------------- 公开接口
@@ -184,6 +196,9 @@ func start_download() -> void:
 	if _state == "downloading" or _info.is_empty():
 		return
 	_cancelled = false
+	_multi_tried = false
+	_multi_active = false
+	_phase_text = ""
 	_note = ""
 	_expected_sha256 = ""
 	_sums_tried = false
@@ -207,14 +222,18 @@ func cancel_download() -> void:
 	if _state != "downloading":
 		return
 	_cancelled = true
+	_downloader.cancel() # 多线程分片断点保留，再次下载续传
 	_dl_http.cancel_request()
 	_api_http.cancel_request()
-	_delete_partial()
+	_delete_partial() # 单线程半包无法续传，删除；分片断点不动
+	_multi_active = false
 	_state = "available"
 	set_process(false)
 	_progress_bar.visible = false
 	_progress_label.visible = false
-	_note = "下载已取消。"
+	var resume := UpdateDownloader.peek_resume_bytes(_download_path)
+	_note = "下载已取消，已下载 %.1f MB 已保留，再次下载将断点续传。" \
+			% (resume / 1048576.0) if resume > 0 else "下载已取消。"
 	_refresh_available_dialog()
 
 # ---------------------------------------------------------------- 检查流程
@@ -327,7 +346,58 @@ func _on_sums_completed(result: int, code: int, body: PackedByteArray) -> void:
 		_note = "SHA256SUMS 中没有该安装包的校验值，本次下载将不做哈希校验。"
 	_begin_apk_download(0)
 
+## 下载入口：先多线程分片（探针不支持/失败自动回退），
+## 回退或换源时走原单线程加速源链 _begin_single_download。
 func _begin_apk_download(idx: int) -> void:
+	if _cancelled:
+		return
+	if idx == 0 and not _multi_tried:
+		_multi_tried = true
+		_sources = _source_urls(str(_info["apk_url"]))
+		var names: Array[String] = []
+		for i in _sources.size():
+			names.append(_source_name(i))
+		var resume := UpdateDownloader.peek_resume_bytes(_download_path)
+		if resume > 0:
+			_progress_label.text = "发现断点 %.1f MB，准备续传…" % (resume / 1048576.0)
+		if _downloader.start(_sources, names,
+				int(_info.get("apk_size", 0)), _download_path,
+				str(_info.get("version", "")), _expected_sha256,
+				"CaoxianCampusExplore/" + current_version()):
+			_multi_active = true
+			_last_bytes = _downloader.get_downloaded_bytes()
+			_last_time = Time.get_ticks_msec() / 1000.0
+			_speed_bps = 0.0
+			set_process(true)
+			return
+		_multi_active = false
+	_begin_single_download(idx)
+
+func _on_downloader_status(text: String) -> void:
+	_phase_text = text
+	if _state == "downloading" and not text.is_empty():
+		_progress_label.text = text
+
+func _on_multi_completed(path: String) -> void:
+	if _cancelled or _state != "downloading":
+		return
+	_multi_active = false
+	set_process(false)
+	_verify_and_install(path, true)
+
+func _on_multi_failed(reason: String, can_fallback: bool) -> void:
+	if _cancelled or _state != "downloading":
+		return
+	_multi_active = false
+	if can_fallback:
+		# 源不支持 Range/分片多次失败：回退原单线程加速源链，
+		# 分片断点保留（单线程也失败时下次重试仍可续多线程）。
+		_note = "多线程下载不可用（%s），已自动切换单线程下载。" % reason
+		_begin_single_download(0)
+	else:
+		_fail_download(reason)
+
+func _begin_single_download(idx: int) -> void:
 	if _cancelled:
 		return
 	_sources = _source_urls(str(_info["apk_url"]))
@@ -335,6 +405,8 @@ func _begin_apk_download(idx: int) -> void:
 		_fail_download("所有下载源均失败，请稍后重试或到 GitHub 手动下载。")
 		return
 	_source_idx = idx
+	_multi_active = false
+	_phase_text = ""
 	_delete_partial()
 	_dl_http.download_file = _download_path
 	_last_bytes = 0
@@ -344,15 +416,17 @@ func _begin_apk_download(idx: int) -> void:
 	var err := _dl_http.request(_sources[idx],
 			PackedStringArray(["User-Agent: CaoxianCampusExplore/" + current_version()]))
 	if err != OK:
-		_begin_apk_download(idx + 1)
+		_begin_single_download(idx + 1)
 		return
 	set_process(true)
 
 func _process(_delta: float) -> void:
 	if _state != "downloading":
 		return
-	var bytes := _dl_http.get_downloaded_bytes()
-	var total := int(_info.get("apk_size", 0))
+	var bytes := _downloader.get_downloaded_bytes() if _multi_active \
+			else _dl_http.get_downloaded_bytes()
+	var total := _downloader.get_total_bytes() if _multi_active \
+			else int(_info.get("apk_size", 0))
 	var now := Time.get_ticks_msec() / 1000.0
 	var dt := now - _last_time
 	if dt >= 0.25:
@@ -362,9 +436,22 @@ func _process(_delta: float) -> void:
 		_last_time = now
 	var ratio := clampf(float(bytes) / float(total), 0.0, 1.0) if total > 0 else 0.0
 	_progress_bar.value = ratio * 100.0
-	_progress_label.text = "%s · %.1f / %.1f MB · %.2f MB/s · %d%%" % [
-		_source_name(_source_idx), bytes / 1048576.0, total / 1048576.0,
-		_speed_bps / 1048576.0, int(ratio * 100.0)]
+	if not _phase_text.is_empty():
+		_progress_label.text = _phase_text
+	else:
+		var eta := ""
+		if _speed_bps > 1024.0 and total > bytes:
+			var secs := int(float(total - bytes) / _speed_bps)
+			eta = " · 剩余约 %d:%02d" % [secs / 60, secs % 60] \
+					if secs < 3600 else " · 剩余约 %d 小时" % (secs / 3600)
+		var mode := _source_name(_source_idx)
+		if _multi_active:
+			var active := _downloader.active_source_names()
+			mode = "多线程×%d%s" % [_downloader.get_thread_count(),
+					"（" + "+".join(active) + "）" if not active.is_empty() else ""]
+		_progress_label.text = "%s · %.1f / %.1f MB · %.2f MB/s · %d%%%s" % [
+			mode, bytes / 1048576.0, total / 1048576.0,
+			_speed_bps / 1048576.0, int(ratio * 100.0), eta]
 	download_progress.emit(ratio, bytes, total, _speed_bps)
 
 func _on_download_completed(result: int, code: int, _headers: PackedStringArray,
@@ -375,15 +462,26 @@ func _on_download_completed(result: int, code: int, _headers: PackedStringArray,
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200 \
 			or not FileAccess.file_exists(_download_path):
 		_delete_partial()
-		_begin_apk_download(_source_idx + 1) # 换源
+		_begin_single_download(_source_idx + 1) # 换源
 		return
+	_verify_and_install(_download_path, false)
+
+## SHA256 校验（流式读文件）+ 调起安装器，单/多线程共用。
+## 多线程校验不一致：清分片断点后回退单线程链重下（只回退一次，
+## _multi_tried 已置位不会再进多线程）；单线程不一致换下一个源。
+func _verify_and_install(path: String, from_multi: bool) -> void:
 	_progress_label.text = "下载完成，正在校验 SHA256…"
 	if not _expected_sha256.is_empty():
-		var actual := _sha256_of_file(_download_path)
+		var actual := _sha256_of_file(path)
 		if actual != _expected_sha256:
 			_delete_partial()
-			_note = "%s 下载的文件校验不一致，已自动换源重下。" % _source_name(_source_idx)
-			_begin_apk_download(_source_idx + 1)
+			if from_multi:
+				UpdateDownloader.clear_resume(_download_path)
+				_note = "多线程下载的文件校验不一致，已清除断点并切换单线程重下。"
+				_begin_single_download(0)
+			else:
+				_note = "%s 下载的文件校验不一致，已自动换源重下。" % _source_name(_source_idx)
+				_begin_single_download(_source_idx + 1)
 			return
 	_state = "done"
 	_progress_bar.value = 100.0

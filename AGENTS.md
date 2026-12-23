@@ -31,7 +31,9 @@
 - [x] **M4** 精细化全校推广 + 官方文档审计修复（错误 4/5/6/7/8/9/10/11/12/13 已修）+ Kenney 家具/角色模型 + 日志上传集成；headless+截图校验通过，真机待测
 - [x] **v0.1.1** 真机反馈修复：楼梯穿模、电车视角、120 帧、主角走路动画（CR-66~69）
 - [x] **v0.1.2** 直升机、路灯完善、真实人物（先备份 Q 版可回滚）、复位按钮、看台移对面、性能优化（不降画质）、宿舍间距校准、NPC 情侣/老师/动物/成群气泡、停车场汽车驾驶
-- [x] **高画质+真实人物（UE风/GTA5方向）** 用户已确认双 APK 变体方案，合并规划 `docs/high-quality-characters-plan.md`，v0.2.0 双变体已发布（标准 81,647,826B / HQ 81,647,886B，CI 2m12s，CR-86 导入挂起已修），标准 Compatibility 保底/高画质 Mobile Vulkan 同包名同签名，Ace5 高画质 60 帧、包体≤150MB；真实人物 Quaternius CC0 已于 v0.1.2 接入（Q 版备份可回滚），MakeHuman 主角二期评估
+- [x] **半写实视觉（2026-12-23 定版，覆盖 UE风/GTA5/照片级目标）** 唯一依据 `docs/semi-realistic-plan.md`（旧高画质规划作废）：G0 审计+主楼/道路/树木三样板用户确认后 G1~G7 全校推广完成，8 机位对比 `docs/semi_after_*.png` vs `docs/semi_baseline_*.png`；双变体与默认最高画质保留
+- [x] **v0.3.0 大版本**：半写实 G1–G7 + 原 v0.2.1 功能修复（主界面/后台恢复/诊断/任务/多线程下载/脚陷地）+ 联机（服务器 godot.700370.xyz 状态页、主界面入口、远程同步、断线重连）+ NPC 智能（路径/避让/时段/楼梯/天气行为）同版双 APK 发布；真机未测（帧率/联机双人/天玑）
+- [x] **高画质+真实人物（UE风/GTA5方向，历史目标已由半写实覆盖）** 用户已确认双 APK 变体方案，合并规划 `docs/high-quality-characters-plan.md`，v0.2.0 双变体已发布（标准 81,647,826B / HQ 81,647,886B，CI 2m12s，CR-86 导入挂起已修），标准 Compatibility 保底/高画质 Mobile Vulkan 同包名同签名，Ace5 高画质 60 帧、包体≤150MB；真实人物 Quaternius CC0 已于 v0.1.2 接入（Q 版备份可回滚），MakeHuman 主角二期评估
 - [x] **M5** 云端构建工作流 + Release APK：Godot 4.5.1+Gradle、minSdk31/target35、16KB 断言、日志密钥注入、**缓存构建工具**（Godot 引擎/模板、Android SDK/NDK、Gradle、导入缓存，key 按工具版本+配置哈希，首次慢后续快）；代码审查 CR-01~CR-44 修复（见 docs/code-review-fixed.md），真机待测
 
 分步推进：每步完成汇报，等用户确认再继续下一步，不一口气做完。
@@ -91,7 +93,7 @@ scripts/systems/   天气、载具、NPC、设置数据
 data/              campus.json、dialogue.json 等数据（引擎无关）
 assets/models/     现成 GLB 模型；assets/textures/ 贴图；assets/audio/ 音频
 docs/              reference/compatibility/assets/ci-notes 与截图
-根目录只留：project.godot、export_presets.cfg、icon.svg、README.md、AGENTS.md、REQUIREMENTS.md、IMPLEMENTED.md、CHANGELOG.md、LICENSES.md、.gitignore
+根目录只留：project.godot、export_presets.cfg、icon.svg、README.md、AGENTS.md、REQUIREMENTS.md、IMPLEMENTED.md、CHANGELOG.md、LICENSES.md、v<版本号>-预发布.md、.gitignore
 ```
 新文件按职责归入对应目录，命名 snake_case；移动文件用 `git mv` 保历史并同步更新引用路径。
 
@@ -116,3 +118,4 @@ docs/              reference/compatibility/assets/ci-notes 与截图
 - **现成资产许可登记**：只用 CC0/宽松许可单个模型，入仓前验证导入与尺寸，`LICENSES.md` 逐个登记来源/许可/缩放；QAL 等禁再分发资产不入仓。
 - **日志上报**：日志中心应用「曹县校园探索」（包名 io.github.hhhmb763.caoxiancampus），密钥只存仓库 Secrets `LOG_CENTER_KEY`，CI 注入 `log_config.cfg`（已 gitignore），代码不硬编码；本地无密钥自动禁用。设置页可关错误自动上报，手动反馈附坐标/画质/帧率/天气/设备/版本/session_id，无网离线队列补传，不传隐私。
 - **代码审查闭环**：每里程碑由独立审查 Agent 产出审查报告，整理入库 `docs/code-review.md`（错误清单）；逐条修复后编写 `docs/code-review-fixed.md`（或同文件状态列）记录每条已修复+验证方式+验证结果（headless/截图/真机待测如实标注）；未修复注明原因与排期。审查→修复→验证记录闭环后才算里程碑完成。
+- **预版本号排队（2026-12-23 用户定版）**：新要求先写入根目录当前预发布文件（按真实版本号命名，如 `v0.3.0-预发布.md`）排队，不要说完立马做；按文件优先级一点点完成，完成后勾选并注明完成版本；发版后该文件归档 docs/archive/，下一版新建对应版本文件。已在做的半写实/功能修复/联机集成继续。

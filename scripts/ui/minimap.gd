@@ -4,9 +4,16 @@ extends CanvasLayer
 ## （x 东向右、z 南向下），以玩家为中心显示半径约 90m 内的
 ## 建筑（按 type 配色）/场地/道路，玩家箭头居中按朝向旋转，
 ## 四边指南针字母 N/E/S/W（N 红色）。每 0.15s 重绘一次，不逐帧。
+## 点击小地图发出 expand_requested（集成方连到 MapPanel.open_map 展开大地图）；
+## 联机队友读 group "remote_players"（meta nickname/player_id）画彩色圆点+昵称缩写，
+## 自己是白色箭头不重复画点，离线节点被移除后自动消失。
 ## 集成方式：var minimap := Minimap.new(); add_child(minimap)
 ## minimap.bind_player(player)；minimap.set_enabled(false) 可隐藏。
-## layer=9，压在 HUD（layer=10）之下；mouse_filter IGNORE 不挡触摸。
+## minimap.expand_requested.connect(map_panel.open_map)
+## layer=9，压在 HUD（layer=10）之下；小地图区域吃点击（展开大地图），
+## 按下后拖动超过阈值视为拖动不触发展开。
+
+signal expand_requested ## 点击小地图:集成方收到后打开大地图(MapPanel.open_map)
 
 const MAP_POS := Vector2(16.0, 76.0) # 左上角操作提示（两行小字）下方
 const MAP_SIZE := 170.0
@@ -22,6 +29,7 @@ func _init() -> void:
 	_view.name = "MinimapView"
 	_view.position = MAP_POS
 	_view.size = Vector2(MAP_SIZE, MAP_SIZE)
+	_view.clicked.connect(func() -> void: expand_requested.emit())
 	add_child(_view)
 	_timer = Timer.new()
 	_timer.name = "MinimapRefresh"
@@ -55,8 +63,12 @@ func _apply_enabled() -> void:
 ## 自定义绘制控件：底板/道路/场地/建筑/指南针/玩家箭头全在 _draw 里画，
 ## 矩形统一与绘图区求交集裁剪，完全超出显示半径的不画。
 class _MapView extends Control:
+	signal clicked ## 单击(按下-抬起且移动不超阈值)时发出,外层转发 expand_requested
+
 	const VIEW_RADIUS_M := 90.0 # 显示半径（米）
 	const MARGIN := 13.0 # 四边留给指南针字母的边距（px）
+	const CLICK_MAX_MOVE_PX := 14.0 # 超过视为拖动,不触发展开
+	const REMOTE_REFRESH_MSEC := 250 # 队友点位 0.25s 刷新一次,不逐帧查 group
 
 	var player: Node3D
 
@@ -67,9 +79,14 @@ class _MapView extends Control:
 	var _center := Vector2.ZERO # 当前地图中心的世界坐标 (x, z)
 	var _font: Font
 	var _bg: StyleBoxFlat
+	var _remote_cache: Array = [] # [{world:Vector2, nickname:String, color:Color}]
+	var _remote_next_msec: int = 0
+	var _press_id: int = -1 # -1 无按下 / -2 鼠标 / >=0 触摸 index / -3 多指取消
+	var _press_pos := Vector2.ZERO
+	var _press_moved: bool = false
 
 	func _init() -> void:
-		mouse_filter = Control.MOUSE_FILTER_IGNORE # 不挡摇杆/视角拖动
+		mouse_filter = Control.MOUSE_FILTER_STOP # 吃点击展开大地图
 		# 半透明深色圆角底，与 HUD 按钮同色系
 		_bg = StyleBoxFlat.new()
 		_bg.bg_color = Color(0.05, 0.08, 0.12, 0.55)
@@ -82,6 +99,51 @@ class _MapView extends Control:
 		_bg.border_width_top = 2
 		_bg.border_width_right = 2
 		_bg.border_width_bottom = 2
+
+	## 点击展开:按下记录起点,抬起时移动未超阈值才算点击(拖动视角不误触);
+	## 第二根手指按下直接取消本次点击。触摸模拟鼠标忽略防双发(同 MapPanel CR-19)。
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.device == InputEvent.DEVICE_ID_EMULATION:
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if mb.pressed:
+					_begin_press(-2, mb.position)
+				else:
+					_end_press(-2, mb.position)
+				accept_event()
+		elif event is InputEventMouseMotion:
+			var mm := event as InputEventMouseMotion
+			if _press_id == -2 and mm.position.distance_to(_press_pos) > CLICK_MAX_MOVE_PX:
+				_press_moved = true
+		elif event is InputEventScreenTouch:
+			var st := event as InputEventScreenTouch
+			if st.pressed:
+				_begin_press(st.index, st.position)
+			else:
+				_end_press(st.index, st.position)
+			accept_event()
+		elif event is InputEventScreenDrag:
+			var sd := event as InputEventScreenDrag
+			if _press_id == sd.index and sd.position.distance_to(_press_pos) > CLICK_MAX_MOVE_PX:
+				_press_moved = true
+			accept_event()
+
+	func _begin_press(id: int, pos: Vector2) -> void:
+		if _press_id != -1:
+			_press_id = -3 # 已有手指/鼠标按下:多指操作取消点击
+			return
+		_press_id = id
+		_press_pos = pos
+		_press_moved = false
+
+	func _end_press(id: int, pos: Vector2) -> void:
+		if _press_id == id and not _press_moved \
+				and pos.distance_to(_press_pos) <= CLICK_MAX_MOVE_PX:
+			clicked.emit()
+		if _press_id == id or _press_id == -3:
+			_press_id = -1
 
 	func _draw() -> void:
 		_ensure_data()
@@ -116,7 +178,10 @@ class _MapView extends Control:
 			var bd: Dictionary = b
 			_draw_world_rect(bd, plot, center_px, scale_px,
 					_building_color(str(bd.get("type", ""))), true)
+		_refresh_remote()
+		_draw_remote(plot, center_px, scale_px)
 		_draw_compass(center_px)
+		_draw_expand_hint()
 		if has_player:
 			# rotation.y=0 朝北（箭头向上）；yaw 增大朝西转（Godot 左手系绕 y）
 			var dir := Vector2(-sin(heading), -cos(heading))
@@ -182,6 +247,88 @@ class _MapView extends Control:
 				return Color(0.31, 0.6, 0.42, 0.8) # 篮球场绿
 			_:
 				return Color(0.5, 0.55, 0.5, 0.7)
+
+	## 队友快照:每 0.25s 从 group "remote_players" 读位置/meta 缓存,
+	## 绘制只用缓存。自己(player 本体)跳过不重复画点;离线节点已出 group 自动消失。
+	func _refresh_remote() -> void:
+		var now: int = Time.get_ticks_msec()
+		if now < _remote_next_msec:
+			return
+		_remote_next_msec = now + REMOTE_REFRESH_MSEC
+		_remote_cache.clear()
+		if not is_inside_tree():
+			return
+		for n: Node in get_tree().get_nodes_in_group("remote_players"):
+			if n == player or not (n is Node3D):
+				continue
+			var node := n as Node3D
+			if not node.is_inside_tree():
+				continue
+			var nickname: String = str(node.get_meta("nickname", "玩家"))
+			var pid: String = str(node.get_meta("player_id", ""))
+			var key: String = pid if not pid.is_empty() else nickname
+			var gp: Vector3 = node.global_position
+			_remote_cache.append({
+				"world": Vector2(gp.x, gp.z),
+				"nickname": nickname,
+				"color": _remote_color(key),
+			})
+
+	## 队友配色:按 player_id(无则昵称)哈希取色,同一人小/大地图颜色一致
+	## (与 map_panel.gd 的 _remote_color 保持同一调色板)。自己是白色箭头,天然区分。
+	func _remote_color(key: String) -> Color:
+		match absi(key.hash()) % 6:
+			0:
+				return Color(0.22, 0.85, 0.45) # 绿
+			1:
+				return Color(0.15, 0.75, 0.9) # 青
+			2:
+				return Color(0.95, 0.45, 0.85) # 粉
+			3:
+				return Color(1.0, 0.62, 0.15) # 橙
+			4:
+				return Color(0.65, 0.5, 1.0) # 紫
+			_:
+				return Color(0.95, 0.85, 0.25) # 黄
+
+	## 队友圆点:显示半径内画实心点+昵称缩写(前 2 字,小地图空间小);
+	## 半径外钳到绘图区边缘画半透明小点指示方向,不写名字。
+	func _draw_remote(plot: Rect2, center_px: Vector2, scale_px: float) -> void:
+		for item: Variant in _remote_cache:
+			var d: Dictionary = item
+			var world: Vector2 = d.get("world", Vector2.ZERO)
+			var color: Color = d.get("color", Color.GREEN)
+			var p: Vector2 = center_px + (world - _center) * scale_px
+			var inside: bool = plot.has_point(p)
+			var draw_p := Vector2(
+					clampf(p.x, plot.position.x + 6.0, plot.end.x - 6.0),
+					clampf(p.y, plot.position.y + 6.0, plot.end.y - 6.0))
+			var radius: float = 5.0 if inside else 3.5
+			var fill: Color = color if inside else Color(color, 0.55)
+			draw_circle(draw_p, radius, fill)
+			draw_arc(draw_p, radius, 0.0, TAU, 20, Color(1, 1, 1, 0.9), 1.5, true)
+			if inside:
+				var nickname: String = str(d.get("nickname", ""))
+				if not nickname.is_empty():
+					if _font == null:
+						_font = WB.system_font()
+					var abbrev: String = nickname.substr(0, 2)
+					var baseline := Vector2(draw_p.x - 28.0, draw_p.y - 9.0)
+					draw_string_outline(_font, baseline, abbrev,
+							HORIZONTAL_ALIGNMENT_CENTER, 56.0, 11, 4,
+							Color(0, 0, 0, 0.6))
+					draw_string(_font, baseline, abbrev,
+							HORIZONTAL_ALIGNMENT_CENTER, 56.0, 11, Color.WHITE)
+
+	## 右下角展开提示:双向斜箭头,表示点击可展开大地图。
+	func _draw_expand_hint() -> void:
+		var c := Vector2(size.x - 15.0, size.y - 15.0)
+		var col := Color(1, 1, 1, 0.75)
+		draw_line(c + Vector2(-4, 4), c + Vector2(4, -4), col, 1.8, true)
+		draw_line(c + Vector2(4, -4), c + Vector2(0, -4), col, 1.8, true)
+		draw_line(c + Vector2(4, -4), c + Vector2(4, 0), col, 1.8, true)
+		draw_line(c + Vector2(-4, 4), c + Vector2(0, 4), col, 1.8, true)
+		draw_line(c + Vector2(-4, 4), c + Vector2(-4, 0), col, 1.8, true)
 
 	## 四边指南针字母，北上固定所以位置不动，N 红色突出。
 	func _draw_compass(center_px: Vector2) -> void:

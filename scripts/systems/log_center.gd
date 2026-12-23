@@ -100,6 +100,7 @@ var _last_reported_full := "" # report_error 的 push_error 全文，供 Logger 
 var _last_reported_msec := 0
 var _manual_entry_id := "" # CR-14：手动反馈绑定的条目 id，空 = 无待回执的手动上传
 var _entry_seq := 0
+var _lifecycle_last_msec := {} # 生命周期事件节流：event -> 上次入队 tick（防通知栏反复拉下刷屏）
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -189,6 +190,37 @@ func report_error(tag: String, msg: String) -> void:
 	_last_reported_msec = Time.get_ticks_msec()
 	push_error(_last_reported_full)
 	error(tag, msg)
+
+## 生命周期事件上报（v0.2.1 切后台黑屏/进程被杀排查）：LifecycleManager 调用。
+## event 白名单外的直接拒绝；extra 只应传标量（后台时长/渲染方法/存档年龄等），
+## 清洗与限长复用 _make_entry/_clean_extra。无密钥/上报开关关时 log_msg 静默
+## 返回 false，绝不崩；入队即落盘（_enqueue 内 _persist_queue），切后台时
+## 发不出去的 app_paused 会在恢复前台或下次启动补传，正好能区分
+## 「切后台后正常恢复」与「后台被杀、下次启动才补传」两条链。
+## 同名事件 1.5 秒内节流（通知栏反复拉下/分屏焦点抖动防刷屏）；
+## session_restored/process_restart_suspected 是关键诊断事件，不节流。
+## 返回 true = 新条目已入队；false = 未配置/开关关/节流/非法事件/被 60 秒去重合并。
+const LIFECYCLE_EVENTS := [
+	"app_paused", "app_resumed", "app_focus_out", "app_focus_in",
+	"session_restored", "process_restart_suspected",
+]
+
+func report_lifecycle_event(event_name: String, extra: Dictionary = {}) -> bool:
+	if event_name not in LIFECYCLE_EVENTS:
+		return false
+	if event_name != "session_restored" \
+			and event_name != "process_restart_suspected":
+		var now := Time.get_ticks_msec()
+		if now - int(_lifecycle_last_msec.get(event_name, -100000)) < 1500:
+			return false
+		_lifecycle_last_msec[event_name] = now
+	var merged := {"event": event_name}
+	for k: Variant in extra.keys():
+		merged[str(k)] = extra[k]
+	var level := "warn" if event_name == "process_restart_suspected" else "info"
+	# message 用事件名本身：60 秒去重按 message 合并 repeat_count，
+	# extra.event 供日志中心按事件筛选，两处口径一致。
+	return log_msg(level, "lifecycle", event_name, "", merged)
 
 ## 返回 true = 新条目入队；false = 未配置/开关关闭/被去重合并（CR-37 上限按去重后计）。
 func log_msg(level: String, tag: String, message: String, stack := "", extra: Dictionary = {}) -> bool:

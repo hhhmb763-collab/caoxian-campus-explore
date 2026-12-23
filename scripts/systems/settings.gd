@@ -2,6 +2,14 @@ class_name GameSettings
 extends RefCounted
 ## 游戏设置：帧率五档 30/45/60/90/120（默认60）；画质 低/中/高/自动/自定义。
 ## 预设档位本质是给逐项参数赋一组值；自定义展开逐项调节，改任一项自动切自定义。
+## 画质五档实际区别（半写实 plan G7，参数表见 PRESETS 与 preset_table_text）：
+##   低：缩放60%/阴影关/NPC12/AA关/视距260m/树木50%/贴图低，HQ 后期全关
+##   中：缩放80%/阴影低(320m)/NPC25/MSAA2x/视距420m/树木80%/贴图，HQ Glow 降强
+##   高：缩放100%/阴影高(700m)/NPC40/MSAA4x/视距600m/树木100%/贴图高（默认档）
+##   自动：手动选项，以 GPU 分档+内存推荐为起点/天花板，AutoQualityController
+##         按帧时/FPS/内存/热状态在低/中/高间动态升降（带滞后与冷却）
+##   自定义：逐项自由调节（缩放50~100%/阴影/NPC0~60/AA/视距150~600m/树木/贴图）
+## 默认最高画质定版不变：首次启动与老存档迁移都落高档，自动不做默认降级。
 ## 全部即时生效、持久化到 user://settings.cfg。物理 tick 固定 60 + 物理插值。
 ## 设置界面在 M3 集成时接入 HUD，本模块提供数据与应用逻辑。
 ## v0.1.2 新增：路灯三档（auto/on/off）与人物模型（realistic/q 回滚开关），
@@ -21,7 +29,7 @@ const WEATHER_KEYS := ["sunny", "cloudy", "rain", "snow", "storm"] # CR-21 天�
 const STREETLIGHT_MODES := ["auto", "on", "off"] # 路灯：自动（随昼夜）/常开/常关
 const CHARACTER_MODELS := ["realistic", "q"] # 人物模型：真实人物/Q版（回滚）
 const AUDIO_CFG_PATH := "user://audio.cfg" # 音量双写文件，供 audio_manager 读取
-const SETTINGS_VERSION := 2 # v2: aa_mode 去 FXAA 档（0关/1MSAA2x/2MSAA4x）
+const SETTINGS_VERSION := 3 # v2: aa_mode 去 FXAA 档；v3: 画质默认最高迁移（quality_user_set 标记）
 # 预设参数表：[渲染缩放, 阴影0关1低2高, 路人数, 抗锯齿0关1MSAA2x2MSAA4x, 可视距离m, 树木密度, 贴图0低1中2高]
 # FXAA 在 Compatibility 渲染器下官方不支持（安卓空操作），已移除该档；
 # 旧存档 aa_mode 按 0->0/1(FXAA)->1(MSAA2x)/2->1/3->2 迁移，见 load_settings。
@@ -33,6 +41,7 @@ const PRESETS := [
 
 var fps: int = 60
 var quality_mode: int = 2 # 0低 1中 2高 3自动 4自定义；用户定版默认最高画质，卡了手动切，自动仅手动选项
+var quality_user_set: bool = false # 用户是否手动选过画质（v0.2.1 迁移标记，见 load_settings）
 var perf_overlay: bool = false # FPS 性能悬浮窗，默认关
 var weather: String = "sunny" # 天气档位 sunny/cloudy/rain/snow/storm，默认大晴天
 var third_person: bool = true # 默认第三人称（可见校服角色），可切第一人称
@@ -43,18 +52,21 @@ var sfx_volume: float = 1.0 # 音效音量 0~1
 var ambient_volume: float = 1.0 # 环境音音量 0~1
 var muted: bool = false # 静音（不改各音量值，取消静音恢复）
 var guard_easter_egg: bool = true # 门卫追逃学彩蛋（v0.2.0），默认开；关后出校门自由探索
-# 逐项参数（当前生效值）
-var render_scale: float = 0.8
-var shadow_level: int = 1
-var npc_cap: int = 25
-var aa_mode: int = 1
-var view_distance: float = 420.0
-var tree_density_val: float = 0.8
-var texture_quality: int = 1
+var auto_tier: int = -1 # 自动档当前实际档 0低/1中/2高，-1 未初始化（进自动时按推荐定）
+var auto_reason: String = "" # 自动档最近一次升/降原因（设置页/性能窗显示）
+# 逐项参数（当前生效值；默认值与默认高档一致，未 load 直接用也不脱节）
+var render_scale: float = 1.0
+var shadow_level: int = 2
+var npc_cap: int = 40
+var aa_mode: int = 2
+var view_distance: float = 600.0
+var tree_density_val: float = 1.0
+var texture_quality: int = 2
 
 func load_settings() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(SAVE_PATH) == OK:
+	var had_save := cfg.load(SAVE_PATH) == OK
+	if had_save:
 		fps = int(cfg.get_value("display", "fps", 60))
 		quality_mode = clampi(int(cfg.get_value("display", "quality_mode", 2)), 0, 4)
 		weather = str(cfg.get_value("display", "weather", "sunny"))
@@ -77,17 +89,36 @@ func load_settings() -> void:
 		shadow_level = clampi(int(cfg.get_value("quality", "shadow_level", 1)), 0, 2)
 		npc_cap = clampi(int(cfg.get_value("quality", "npc_cap", 25)), 0, 60)
 		aa_mode = clampi(int(cfg.get_value("quality", "aa_mode", 1)), 0, 3)
-		if int(cfg.get_value("display", "settings_version", 1)) < SETTINGS_VERSION:
+		if int(cfg.get_value("display", "settings_version", 1)) < 2:
 			# 旧编码 0关/1FXAA/2MSAA2x/3MSAA4x -> 新编码 0关/1MSAA2x/2MSAA4x
 			aa_mode = [0, 1, 1, 2][aa_mode]
+		quality_user_set = bool(cfg.get_value("display", "quality_user_set", false))
 		aa_mode = clampi(aa_mode, 0, 2) # CR-21 新版存档里的旧值3也收敛,不再原样存回
 		view_distance = clampf(float(cfg.get_value("quality", "view_distance", 420.0)), 150.0, 600.0)
 		tree_density_val = clampf(float(cfg.get_value("quality", "tree_density", 0.8)), 0.0, 1.0)
 		texture_quality = clampi(int(cfg.get_value("quality", "texture_quality", 1)), 0, 2)
 	if not FPS_TIERS.has(fps):
 		fps = 60
+	# 画质默认最高迁移（v0.2.1）：v0.1.x 默认自动(3)，v0.2.0 改默认高
+	# 但旧存档 quality_mode=3 被原样读回并回写，真机仍显示「画质自动」。
+	# 无手动标记的旧存档：自动档视为从未手动改过，一次性迁高档；
+	# 低/中/高/自定义在旧版只能手动选到，视为手动选择保留不覆盖。
+	# 迁移后写标记并立即落盘，之后尊重用户选择（手动切自动也保留）。
+	# 边界：v0.2.0 内手动切到自动的存档同样无标记，会被迁回高档一次，
+	# 与旧默认自动不可区分，属一次性代价。
+	var quality_migrated := false
+	if had_save and not quality_user_set:
+		if quality_mode == 3:
+			quality_mode = 2
+		quality_user_set = true
+		quality_migrated = true
+	if quality_mode == 3:
+		auto_tier = recommended_quality() # 自动档以设备推荐为起点，动态升降见 auto_quality.gd
+		auto_reason = "按设备推荐起步"
 	if quality_mode != 4:
 		_apply_preset(_preset_index())
+	if quality_migrated:
+		save_settings() # 标记落盘，迁移只发生一次
 	# 容错：settings.cfg 无音量段（旧存档/被清）但 audio.cfg 还在时以 audio.cfg 为准
 	if not cfg.has_section_key("audio", "master"):
 		var acfg := ConfigFile.new()
@@ -119,6 +150,7 @@ func save_settings() -> void:
 	cfg.set_value("display", "settings_version", SETTINGS_VERSION)
 	cfg.set_value("display", "fps", fps)
 	cfg.set_value("display", "quality_mode", quality_mode)
+	cfg.set_value("display", "quality_user_set", quality_user_set)
 	cfg.set_value("display", "perf_overlay", perf_overlay)
 	cfg.set_value("display", "weather", weather)
 	cfg.set_value("display", "third_person", third_person)
@@ -219,19 +251,104 @@ func _apply_frame_rate() -> void:
 	Engine.max_fps = fps
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
 
-## 按 GPU 名称推荐档位：骁龙 Adreno 7xx/8xx、天玑 Immortalis/Mali-G7x 为高；
-## Adreno 6xx、Mali-G5x/G6x 为中；其余为低。
+## 按设备推荐档位（自动档起点/天花板、诊断推荐共用口径）：
+## GPU 分档来自 DeviceProfile（骁龙 Adreno 7/8 系、天玑 Immortalis/
+## Mali-G7x 为高；Adreno 4/5/6 系、Mali-G4x/G5x/G6x 为中；低档 GPU/
+## 软件渲染为低），再按物理内存封顶（<3.5GB 低、<5.5GB 中，防杀后台；
+## 内存未知不封顶）。未知 GPU 保守中档起步——自动档可凭帧时探升，
+## 不冒充高档。不以 SoC 型号推断性能（plan 第十章）。
 static func recommended_quality() -> int:
-	var gpu := RenderingServer.get_video_adapter_name().to_lower()
-	if "adreno (tm) 7" in gpu or "adreno (tm) 8" in gpu or "adreno 7" in gpu or "adreno 8" in gpu \
-			or "immortalis" in gpu or "mali-g7" in gpu:
-		return 2
-	if "adreno" in gpu or "mali-g6" in gpu or "mali-g5" in gpu:
-		return 1
-	return 0
+	var profile := DeviceProfile.collect()
+	return recommended_quality_for(int(profile.get("gpu_tier", -1)),
+		int(profile.get("memory_physical_bytes", -1)))
+
+## 纯函数版推荐（自测/诊断喂合成值）：gpu_tier -1未知/0低/1中/2高。
+static func recommended_quality_for(gpu_tier: int,
+		memory_physical_bytes: int) -> int:
+	var quality := 1 # 未知 GPU 中档起步
+	match gpu_tier:
+		2:
+			quality = 2
+		1:
+			quality = 1
+		0:
+			quality = 0
+	var mem_gb := float(memory_physical_bytes) / 1073741824.0 \
+		if memory_physical_bytes > 0 else -1.0
+	if mem_gb >= 0.0 and mem_gb < 3.5:
+		quality = mini(quality, 0)
+	elif mem_gb >= 0.0 and mem_gb < 5.5:
+		quality = mini(quality, 1)
+	return quality
+
+## 自动档升档天花板：已知 GPU 以推荐档为顶（只恢复不探高）；
+## 未知 GPU 天花板高档（中档起步，帧时证明有余量才升，内存封顶仍生效）。
+static func auto_ceiling() -> int:
+	var profile := DeviceProfile.collect()
+	var ceiling := recommended_quality_for(
+		int(profile.get("gpu_tier", -1)),
+		int(profile.get("memory_physical_bytes", -1)))
+	if int(profile.get("gpu_tier", -1)) < 0:
+		var mem_gb := float(int(profile.get("memory_physical_bytes", -1))) \
+			/ 1073741824.0
+		ceiling = 2 if mem_gb < 0.0 or mem_gb >= 5.5 else \
+			(1 if mem_gb >= 3.5 else 0)
+	return ceiling
+
+## 当前实际生效档 0低/1中/2高：手动档即本身，自动档为动态档，
+## 自定义以阴影档为后期代理（与 QualityEnv 既有约定一致）。
+## main 重申环境后期时传此值，不要传 quality_mode（自动=3 会脱节）。
+func effective_tier() -> int:
+	match quality_mode:
+		3:
+			return auto_tier if auto_tier >= 0 else recommended_quality()
+		4:
+			return clampi(shadow_level, 0, 2)
+		_:
+			return clampi(quality_mode, 0, 2)
+
+## 自动档动态升降入口（AutoQualityController 调用）：只在自动档生效，
+## 应用新档预设+即时生效；不改 quality_mode、不写存档（动态档不持久化，
+## 重启按推荐重新起步）。返回是否真的变了档。
+func set_auto_tier(tier: int, viewport: Viewport, reason: String) -> bool:
+	if quality_mode != 3:
+		return false
+	var next := clampi(tier, 0, 2)
+	if next == auto_tier:
+		return false
+	auto_tier = next
+	auto_reason = reason
+	_apply_preset(auto_tier)
+	apply(viewport)
+	return true
+
+## 自动档状态文案（设置页/性能窗）：当前实际档+推荐天花板+最近原因。
+func auto_quality_status() -> String:
+	if quality_mode != 3:
+		return ""
+	var text := "自动：当前%s档（设备推荐%s档" % [
+		QUALITY_NAMES[effective_tier()], QUALITY_NAMES[recommended_quality()]]
+	if not auto_reason.is_empty():
+		text += " · " + auto_reason
+	return text + "，按帧时/发热动态调节）"
+
+## 五档参数表文案（设置页画质区下方/文档共用，与 PRESETS 同源生成防脱节）。
+static func preset_table_text() -> String:
+	var lines: Array[String] = []
+	for i: int in range(3):
+		var p: Array = PRESETS[i]
+		lines.append("%s：缩放%d%% · 阴影%s · 路人%d · 抗锯齿%s · 可视%dm · 树木%d%% · 贴图%s" % [
+			QUALITY_NAMES[i], int(round(float(p[0]) * 100.0)),
+			["关", "低", "高"][int(p[1])], int(p[2]),
+			["关", "MSAA 2x", "MSAA 4x"][int(p[3])],
+			int(round(float(p[4]))), int(round(float(p[5]) * 100.0)),
+			["低", "中", "高"][int(p[6])]])
+	lines.append("自动：按设备推荐起步，帧时/发热动态升降（手动选项，默认仍为高档）")
+	lines.append("自定义：逐项自由调节")
+	return "\n".join(lines)
 
 func _preset_index() -> int:
-	return recommended_quality() if quality_mode == 3 else clampi(quality_mode, 0, 2)
+	return effective_tier() if quality_mode == 3 else clampi(quality_mode, 0, 2)
 
 func _apply_preset(idx: int) -> void:
 	var p: Array = PRESETS[idx]
@@ -244,8 +361,14 @@ func _apply_preset(idx: int) -> void:
 	texture_quality = int(p[6])
 
 ## 切换画质档位 0低/1中/2高/3自动/4自定义，即时生效。
+## 设置面板经 main 调此入口：手动选择写 quality_user_set 标记，
+## 之后启动迁移不再覆盖（手动选自动也保留）。
 func set_quality_mode(mode: int, viewport: Viewport) -> void:
 	quality_mode = clampi(mode, 0, 4)
+	quality_user_set = true
+	if quality_mode == 3:
+		auto_tier = recommended_quality() # 每次手动进自动都按推荐重新起步
+		auto_reason = "按设备推荐起步"
 	if quality_mode != 4:
 		_apply_preset(_preset_index())
 	apply(viewport)
@@ -275,6 +398,7 @@ func set_custom_param(key: String, value: Variant, viewport: Viewport) -> void:
 		_:
 			return
 	quality_mode = 4
+	quality_user_set = true # 自定义逐项调节同属手动选择
 	apply(viewport)
 	save_settings()
 
@@ -292,6 +416,8 @@ func apply(viewport: Viewport) -> void:
 		viewport.texture_mipmap_bias = [1.0, 0.0, -0.5][clampi(texture_quality, 0, 2)] # CR-21 索引前 clamp 防越界
 
 func quality_label() -> String:
+	if quality_mode == 3:
+		return "自动·当前%s" % QUALITY_NAMES[effective_tier()]
 	return QUALITY_NAMES[clampi(quality_mode, 0, 4)]
 
 func npc_count() -> int:
@@ -312,7 +438,7 @@ static func refresh_rate_hint(current_fps: int = 0) -> String:
 	var rate := DisplayServer.screen_get_refresh_rate()
 	var tier := current_fps if current_fps > 0 else Engine.max_fps
 	var head := "当前档位 %d 帧（Engine.max_fps=%d）" % [tier, Engine.max_fps]
-	if rate < 20.0 or rate > 360.0: # 无头/虚拟显示可能返回异常值
+	if not is_finite(rate) or rate < 20.0 or rate > 360.0: # 无头/虚拟显示可能返回 NaN/异常值（截图实测）
 		return head + "；屏幕刷新率未知，90/120 档需高刷屏才有效，且更发热耗电"
 	var rate_i := int(round(rate))
 	if tier > rate_i + 2:

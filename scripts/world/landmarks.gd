@@ -62,10 +62,10 @@ static func _main_building() -> void:
 	var curtain_top := 11.2
 	var curtain_h := curtain_top - 0.35
 	var curtain_cy := 0.35 + curtain_h * 0.5
-	for s: float in [-1.0, 1.0]: # 门洞两侧玻璃
-		WB.box(Vector3(cx + s * 5.5, curtain_cy, fz), Vector3(6.0, curtain_h, 0.15), Color.html("#7fb2c9"), false, 0.0, "glass")
+	for s: float in [-1.0, 1.0]: # 门洞两侧玻璃（G2 半反射 semiglass，夜晚不整面发光）
+		WB.box(Vector3(cx + s * 5.5, curtain_cy, fz), Vector3(6.0, curtain_h, 0.15), Color.html("#8fb0c2"), false, 0.0, "semiglass")
 	# 门洞上方玻璃
-	WB.box(Vector3(cx, (3.9 + curtain_top) * 0.5, fz), Vector3(5.0, curtain_top - 3.9, 0.15), Color.html("#7fb2c9"), false, 0.0, "glass")
+	WB.box(Vector3(cx, (3.9 + curtain_top) * 0.5, fz), Vector3(5.0, curtain_top - 3.9, 0.15), Color.html("#7d99ae"), false, 0.0, "semiglass")
 	# 竖梃（门洞内只做上段，不挡入口）
 	for mx: float in [-54.0, -52.0, -50.0, -42.0, -40.0, -38.0]:
 		WB.box(Vector3(mx, curtain_cy, fz + 0.1), Vector3(0.16, curtain_h, 0.12), C_FRAME)
@@ -75,6 +75,9 @@ static func _main_building() -> void:
 	# 横档（按层高分格）+ 顶部收边
 	for ty: float in [3.9, 7.8, curtain_top]:
 		WB.box(Vector3(cx, ty, fz + 0.1), Vector3(17.4, 0.2, 0.14), C_FRAME)
+	# G2 幕墙分格加密：层间中横档（trim 不投阴影）
+	for ty2: float in [1.95, 5.85, 9.5]:
+		WB.box(Vector3(cx, ty2, fz + 0.1), Vector3(17.4, 0.09, 0.10), C_FRAME, false, 0.0, "trim")
 	# CR-01：底部石材带避开中央 5m 门洞，只做两侧段，不挡腿
 	for s2: float in [-1.0, 1.0]:
 		WB.box(Vector3(cx + s2 * 5.6, 0.55, fz + 0.08), Vector3(6.2, 0.4, 0.2), C_STONE)
@@ -106,7 +109,9 @@ static func _gate() -> void:
 	WB.box(Vector3(tx, 19.05, tz), Vector3(5.6, 0.7, 5.6), C_ROOF) # 塔顶收分
 	WB.sphere(Vector3(tx, 19.75, tz), Vector3(0.7, 0.7, 0.7), C_GOLD)
 	for s: float in [-1.0, 1.0]: # 东西侧竖向窗带
-		WB.box(Vector3(tx + s * 3.36, 9.5, tz), Vector3(0.12, 12.0, 1.1), Color.html("#33506b"), false, 0.0, "glass")
+		WB.box(Vector3(tx + s * 3.36, 9.5, tz), Vector3(0.12, 12.0, 1.1), Color.html("#5f7f96"), false, 0.0, "semiglass")
+		for wy in [6.5, 9.5, 12.5]: # G2 竖窗带横档分格
+			WB.box(Vector3(tx + s * 3.40, wy, tz), Vector3(0.08, 0.10, 1.18), C_FRAME, false, 0.0, "trim")
 	WB.box(Vector3(tx, 1.55, tz + 3.36), Vector3(1.7, 2.7, 0.14), C_FRAME) # 南门
 	WB.sign_label("曹\n县\n技\n工\n学\n校", Vector3(tx, 10.4, tz + 3.55), 1.85, C_GOLD, 0.0)
 	WB.sign_label("曹\n县\n技\n工\n学\n校", Vector3(tx, 10.4, tz - 3.55), 1.85, C_GOLD, PI)
@@ -121,8 +126,11 @@ static func _gate() -> void:
 		WB.box(Vector3(sx + s * 6.25, 1.45, sz), Vector3(0.75, 2.9, 1.25), C_STONE)
 	WB.sign_label("山东省曹县职业教育中等专业学校", Vector3(sx, 1.4, sz + 0.58), 0.72, C_GOLD, 0.0)
 	WB.sign_label("山东省曹县职业教育中等专业学校", Vector3(sx, 1.4, sz - 0.58), 0.72, C_GOLD, PI)
-	for i in range(5): # 碑后灌木
-		WB.sphere(Vector3(sx - 5.0 + i * 2.5, 0.55, sz - 1.8), Vector3(1.5, 1.1, 1.5), C_GREEN_DARK)
+	# G4 植被：碑后灌木成簇替几何球 + 土带收边
+	CampusVegetation.queue_box(Vector3(sx, 0.09, sz - 1.8), Vector3(12.4, 0.18, 1.6),
+		CampusVegetation.SOIL)
+	for i in range(5):
+		CampusVegetation.queue_shrub(Vector3(sx - 5.0 + i * 2.5, 0.14, sz - 1.8), 1.9)
 
 	# --- 伸缩门：半收状态（西段展开，东侧留通行口），横杆+竖杆+斜撑 ---
 	var gz := 162.0
@@ -148,8 +156,10 @@ static func _gate() -> void:
 	var gzz := 154.0
 	WB.box(Vector3(gx, 1.55, gzz), Vector3(7.0, 3.1, 5.0), Color.html("#e3ded0"), true)
 	WB.box(Vector3(gx, 3.32, gzz), Vector3(7.9, 0.32, 5.9), C_ROOF, true)
-	WB.box(Vector3(gx + 0.9, 1.95, gzz + 2.56), Vector3(4.4, 1.35, 0.12), Color.html("#33506b"), false, 0.0, "glass")
-	WB.box(Vector3(gx + 3.56, 1.95, gzz), Vector3(0.12, 1.35, 3.2), Color.html("#33506b"), false, 0.0, "glass")
+	WB.box(Vector3(gx + 0.9, 1.95, gzz + 2.56), Vector3(4.4, 1.35, 0.12), Color.html("#a7b4ae"), false, 0.0, "glass") # 门卫室夜晚亮窗
+	WB.box(Vector3(gx + 3.56, 1.95, gzz), Vector3(0.12, 1.35, 3.2), Color.html("#a7b4ae"), false, 0.0, "glass")
+	for mx2 in [-0.2, 0.9, 2.0]: # G2 窗框竖梃
+		WB.box(Vector3(gx + mx2, 1.95, gzz + 2.63), Vector3(0.08, 1.35, 0.06), C_FRAME, false, 0.0, "trim")
 	WB.box(Vector3(gx - 2.4, 1.15, gzz + 2.56), Vector3(1.05, 2.3, 0.12), C_FRAME) # 门
 	WB.sign_label("门卫室", Vector3(gx + 0.9, 2.92, gzz + 2.62), 0.55, C_ROOF, 0.0)
 	WB.box(Vector3(gx - 3.75, 2.3, gzz - 1.2), Vector3(0.5, 0.8, 1.1), C_SILVER, true) # 空调外机
@@ -266,29 +276,32 @@ static func _plaza() -> void:
 	# --- 菱形拼花加密：中央轴线斜线网格（在原有拼花之上加密一倍）---
 	for i in range(13):
 		var lz := 20.0 + i * 6.0
-		WB.box(Vector3(cx, 0.255, lz), Vector3(15.5, 0.035, 0.3), Color.html("#978c70"), false, PI / 4.0)
-		WB.box(Vector3(cx, 0.255, lz), Vector3(15.5, 0.035, 0.3), Color.html("#978c70"), false, -PI / 4.0)
+		WB.box(Vector3(cx, 0.21, lz), Vector3(15.5, 0.012, 0.3), Color.html("#8f8672"), false, PI / 4.0, "plaza")
+		WB.box(Vector3(cx, 0.21, lz), Vector3(15.5, 0.012, 0.3), Color.html("#8f8672"), false, -PI / 4.0, "plaza")
 	# 菱形描边（暗红石材点缀，沿轴线每 18m 一个）
 	for i in range(4):
 		var dz := 31.0 + i * 18.0
 		for s: float in [-1.0, 1.0]:
-			WB.box(Vector3(cx + s * 2.6, 0.265, dz - 2.6), Vector3(7.4, 0.04, 0.4), Color.html("#9e4a3c"), false, s * PI / 4.0)
-			WB.box(Vector3(cx + s * 2.6, 0.265, dz + 2.6), Vector3(7.4, 0.04, 0.4), Color.html("#9e4a3c"), false, -s * PI / 4.0)
+			WB.box(Vector3(cx + s * 2.6, 0.212, dz - 2.6), Vector3(7.4, 0.012, 0.4), Color.html("#94544a"), false, s * PI / 4.0, "plaza")
+			WB.box(Vector3(cx + s * 2.6, 0.212, dz + 2.6), Vector3(7.4, 0.012, 0.4), Color.html("#94544a"), false, -s * PI / 4.0, "plaza")
 
-	# --- 绿化带灌木球阵列（双列错位）---
+	# --- G4 植被：绿化带灌木成簇（双列错位，原点位保留）+ 外侧路缘收边 ---
 	for side: float in [-1.0, 1.0]:
 		var belt_x := cx + side * 24.0 # -70 / -22
+		CampusVegetation.queue_curb_run(
+			Vector3(belt_x + side * 4.1, 0, 16.0),
+			Vector3(belt_x + side * 4.1, 0, 100.0), 0.36)
 		for i in range(11):
 			for col_i in range(2):
 				var bx := belt_x + (-2.2 if col_i == 0 else 2.2)
 				var bz := 20.0 + i * 7.6 + (3.8 if col_i == 1 else 0.0)
 				var size := 1.7 + float((i * 7 + col_i * 3) % 5) * 0.14
-				var c := C_GREEN_DARK if (i + col_i) % 2 == 0 else C_GREEN
-				WB.sphere(Vector3(bx, size * 0.4, bz), Vector3(size, size * 0.85, size), c)
+				CampusVegetation.queue_shrub(Vector3(bx, 0.24, bz), size * 1.25)
 
-	# --- 花坛：内侧边石 + 土带 + 花点 ---
+	# --- G4 植被：花坛内侧边石 + 土带 + 花簇（叶基座+小花点替彩色花球）---
 	var flower_colors: Array[Color] = [
-		Color.html("#d93a2b"), Color.html("#f2c230"), Color.html("#e88bb0"), Color.html("#f4f1e6"),
+		Color.html("#c94f43"), Color.html("#e8c85a"), Color.html("#e2a0b8"),
+		Color.html("#e8b4c8"), Color.html("#d98a5a"),
 	]
 	for side: float in [-1.0, 1.0]:
 		var soil_x := cx + side * 19.6 # -65.6 / -26.4
@@ -297,7 +310,8 @@ static func _plaza() -> void:
 		for i in range(20):
 			var ez := 18.0 + i * 4.2
 			WB.box(Vector3(edge_x, 0.32, ez), Vector3(0.38, 0.38, 3.7), C_STONE_LIGHT)
-			WB.sphere(Vector3(soil_x, 0.52, ez + 2.1), Vector3(0.55, 0.45, 0.55), flower_colors[i % 4])
+			CampusVegetation.queue_flower_cluster(
+				Vector3(soil_x, 0.36, ez + 2.1), flower_colors[i % 5], 1.0)
 
 
 # ---------------------------------------------------------------- 教学楼
@@ -357,8 +371,12 @@ static func _training_and_north() -> void:
 		var fz: float = row[2]
 		var top_y: float = row[3]
 		WB.box(Vector3(bx, top_y - 0.9, fz + 0.3), Vector3(13.0, 1.7, 0.3), C_ROOF, true, 0, "roof")
+		for sy in [top_y - 1.79, top_y - 0.01]: # G2 招牌金属边框
+			WB.box(Vector3(bx, sy, fz + 0.32), Vector3(13.15, 0.09, 0.34), Color.html("#8b939a"), false, 0, "metal")
 		WB.sign_label(nm, Vector3(bx, top_y - 0.9, fz + 0.52), 1.3, Color.WHITE, 0.0)
 	# 艺体楼 / 党校：南立面顶部招牌（大平顶女儿墙下）
 	for row2 in [["艺体楼", 33.0], ["党校", -133.0]]:
 		WB.box(Vector3(row2[1], 12.6, -31.7), Vector3(13.0, 1.9, 0.3), C_ROOF, true, 0, "roof")
+		for sy2 in [11.61, 13.59]:
+			WB.box(Vector3(row2[1], sy2, -31.68), Vector3(13.15, 0.09, 0.34), Color.html("#8b939a"), false, 0, "metal")
 		WB.sign_label(row2[0], Vector3(row2[1], 12.6, -31.48), 1.45, Color.WHITE, 0.0)
