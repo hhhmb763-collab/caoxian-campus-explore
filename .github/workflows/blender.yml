@@ -4,16 +4,18 @@ name: Blender Models
 # 公开仓库标准 runner 免费不限量：4 vCPU / 16GB RAM / 14GB SSD，
 # 单 job 上限 6 小时。无 GPU：建模脚本纯 CPU，预览渲染 Cycles CPU
 # 低采样（EEVEE 需 OpenGL，runner 上不可靠，不用）。
-# 本地只写 tools/blender/*.py 脚本；GLB + 预览图出 artifact，
-# 手动触发可选 commit 回仓库（assets/models/blender/ + docs/）。
+# 全校 14 栋建筑 + 操场看台共 15 个 slug matrix 并行建模
+# （tools/blender/build_building.py -- <slug>），各自出 artifact
+# blender-<slug>（GLB + 预览图）；collect job 合并后统一提交回仓库，
+# 避免并行 job 互相 push 冲突。校门 build_gate.py 已完成，不在本
+# matrix 内（需重跑时手动在本地/临时改脚本触发，见 docs/blender-cli.md）。
+# push tools/blender/** 时自动跑并默认提交回仓库：提交只改
+# assets/models/blender/ 与 docs/blender_preview_*.png，不命中
+# tools/blender/** 路径过滤，不会无限循环触发。
 
 on:
   workflow_dispatch:
     inputs:
-      script:
-        description: "建模脚本（tools/blender/ 下文件名）"
-        required: true
-        default: "build_gate.py"
       commit_back:
         description: "把 GLB 与预览图提交回仓库"
         type: boolean
@@ -36,9 +38,29 @@ env:
   BLENDER_SERIES: "Blender4.2"
 
 jobs:
-  blender:
+  build:
+    name: build-${{ matrix.slug }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        slug:
+          - main
+          - teaching1
+          - teaching2
+          - teaching3
+          - training1
+          - training2
+          - training3
+          - dorm_dangxiao
+          - dorm_girls
+          - dorm_boys
+          - dorm_zhigao
+          - canteen
+          - hall_yiti
+          - hall_dangxiao
+          - stand
     steps:
       - uses: actions/checkout@v4
 
@@ -67,7 +89,7 @@ jobs:
           tar -xJf /tmp/blender.tar.xz -C ~/blender --strip-components=1
           ~/blender/blender --version
 
-      - name: Install CJK font (立体金字)
+      - name: Install CJK font (立体字)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq fonts-noto-cjk
@@ -75,27 +97,58 @@ jobs:
       - name: Run modeling script (headless)
         run: |
           set -o pipefail
-          SCRIPT="${{ inputs.script || 'build_gate.py' }}"
           ~/blender/blender -b --factory-startup --python-exit-code 1 \
-            --python "tools/blender/${SCRIPT}" 2>&1 | tee /tmp/blender.log
+            --python tools/blender/build_building.py -- ${{ matrix.slug }} \
+            2>&1 | tee /tmp/blender.log
           grep -E "\[blender\] (triangles|exported|rendered)" /tmp/blender.log
 
       - name: Upload GLB + preview
         uses: actions/upload-artifact@v4
         with:
-          name: blender-models
+          name: blender-${{ matrix.slug }}
           path: |
-            assets/models/blender/*.glb
-            docs/blender_preview_*.png
+            assets/models/blender/${{ matrix.slug }}.glb
+            docs/blender_preview_${{ matrix.slug }}.png
           if-no-files-found: error
           retention-days: 30
 
+  collect:
+    name: collect-and-commit
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all building artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: blender-*
+          merge-multiple: true
+          path: .
+
+      - name: List collected products
+        run: |
+          ls -la assets/models/blender/
+          ls -la docs/blender_preview_*.png
+          echo "GLB count: $(ls assets/models/blender/*.glb | wc -l)"
+          echo "Preview count: $(ls docs/blender_preview_*.png | wc -l)"
+
+      # push 触发默认提交回仓库；手动触发按 commit_back 选项。
+      # 提交只含 assets/docs，不命中 tools/blender/** 路径过滤，无循环。
       - name: Commit back to repo
-        if: inputs.commit_back
+        if: github.event_name == 'push' || inputs.commit_back
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add assets/models/blender/ docs/blender_preview_*.png
-          git diff --cached --quiet && echo "no changes" && exit 0
-          git commit -m "Blender 云端建模产物（${{ inputs.script }}）"
-          git push
+          if git diff --cached --quiet; then
+            echo "no changes"
+            exit 0
+          fi
+          git commit -m "Blender 云端建模产物（全校建筑+看台 matrix 并行）"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push && break
+            echo "push retry $i"
+            sleep 5
+          done
