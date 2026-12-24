@@ -1,0 +1,66 @@
+name: Windows Win7 Test (once)
+# 一次性测试构建：Godot 4.4.1（best-effort Win7）导出 Windows x86_64
+# Compatibility/OpenGL。仅手动触发，不进主线发版流程。
+on:
+  workflow_dispatch:
+  push:
+    branches: [win7-test-once]
+permissions:
+  contents: read
+env:
+  GODOT_VERSION: "4.4.1"
+  GODOT_RELEASE: "4.4.1-stable"
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Godot 4.4.1 + templates
+        id: cache-godot
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot44
+            ~/.local/share/godot/export_templates/${{ env.GODOT_VERSION }}.stable
+          key: godot-${{ env.GODOT_RELEASE }}-linux-templates-v1
+      - name: Download Godot 4.4.1 (cache miss)
+        if: steps.cache-godot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}"
+          mkdir -p ~/godot44 /tmp/dl
+          curl -fL --retry 3 -o /tmp/dl/godot.zip "$BASE/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+          curl -fL --retry 3 -o /tmp/dl/templates.tpz "$BASE/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+          unzip -q /tmp/dl/godot.zip -d ~/godot44
+          chmod +x ~/godot44/Godot_v${GODOT_RELEASE}_linux.x86_64
+          TPL="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$TPL" /tmp/dl/tpl
+          unzip -q /tmp/dl/templates.tpz -d /tmp/dl/tpl
+          cp -r /tmp/dl/tpl/templates/* "$TPL/"
+      - name: Import project (4.4 compatibility audit)
+        run: |
+          set -uo pipefail
+          GODOT=~/godot44/Godot_v${GODOT_RELEASE}_linux.x86_64
+          timeout 600 "$GODOT" --headless --import --path . 2>&1 | tee /tmp/import.log | tail -40
+          grep -iE "SCRIPT ERROR|Parse Error|Failed to load script" /tmp/import.log && echo "::warning::import log has script errors, see log" || echo "no script errors in import"
+      - name: Export Windows x86_64 (Compatibility)
+        run: |
+          set -euo pipefail
+          GODOT=~/godot44/Godot_v${GODOT_RELEASE}_linux.x86_64
+          mkdir -p build-win7
+          timeout 600 "$GODOT" --headless --path . --export-release "Windows Win7 Test" build-win7/CaoxianCampus-v0.3.1-win7-test-x86_64.exe
+          ls -lh build-win7/
+          cat > build-win7/README-Win7测试说明.txt <<'EOF'
+          曹县校园探索 v0.3.1 Windows 一次性测试包（Godot 4.4.1 导出）
+          目的：仅测试 Windows 7 能否运行，未真机验证，不承诺兼容。
+          要求：Win7 64位、显卡支持 OpenGL 3.3、内存建议 4GB+。
+          操作：键鼠（WASD/方向键移动、鼠标拖动视角），触屏摇杆在桌面可鼠标点按。
+          下次发版不含 Windows 版，此包仅此一次。
+          EOF
+          cd build-win7 && sha256sum * > SHA256SUMS && zip -r ../CaoxianCampus-v0.3.1-win7-test.zip . && ls -lh ..
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CaoxianCampus-v0.3.1-win7-test
+          path: CaoxianCampus-v0.3.1-win7-test.zip
+          retention-days: 30
