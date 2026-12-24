@@ -3,6 +3,8 @@ name: Windows Win7 Test (once)
 # Compatibility/OpenGL。仅手动触发，不进主线发版流程。
 on:
   workflow_dispatch:
+  push:
+    branches: [win7-test-once]
 permissions:
   contents: read
 env:
